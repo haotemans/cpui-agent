@@ -156,7 +156,11 @@ impl Orchestrator {
 
     pub fn start_task(&self, req: NewTaskRequest) -> Result<String, OrchestratorError> {
         let task_id = {
-            let mut seq = self.inner.next_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seq = self
+                .inner
+                .next_seq
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let id = format!("task-{:03}", *seq);
             *seq += 1;
             id
@@ -333,7 +337,10 @@ impl Orchestrator {
                             Some(true),
                         );
                     });
-                    orch.emit_toast(format!("Merged {tid} into {}", result.merged_into_branch), false);
+                    orch.emit_toast(
+                        format!("Merged {tid} into {}", result.merged_into_branch),
+                        false,
+                    );
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -391,9 +398,8 @@ impl Orchestrator {
                         );
                     }
                     Err(err) => {
-                        cleanup_note = format!(
-                            "Rejected by user. Warning while discarding worktree: {err}"
-                        );
+                        cleanup_note =
+                            format!("Rejected by user. Warning while discarding worktree: {err}");
                     }
                 }
             }
@@ -953,10 +959,15 @@ fn run_check_command(cwd: &Path, command: &str) -> Result<CheckEvidence, std::io
         .current_dir(cwd)
         .output()?;
     #[cfg(windows)]
-    let output = Command::new("cmd")
-        .args(["/C", command])
-        .current_dir(cwd)
-        .output()?;
+    let output = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("cmd")
+            .args(["/C", command])
+            .current_dir(cwd)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?
+    };
     let duration_ms = start.elapsed().as_millis() as u64;
 
     Ok(CheckEvidence {

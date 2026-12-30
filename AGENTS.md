@@ -23,7 +23,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 ## 3. CPUI 0.4.3 UI & Architecture Conventions
 
-- **Keep dev optimization for dependencies:** Preserve `[profile.dev.package."*"] opt-level = 2` in root `Cargo.toml` so software rendering stays responsive in dev builds.
+- **Keep dev and release profiles clean:** Preserve `[profile.dev.package."*"] opt-level = 2` in root `Cargo.toml` so software rendering stays responsive in dev builds, and keep `[profile.release]` (`opt-level = 2`, `lto = "thin"`, `codegen-units = 1`, `strip = true`) for compact desktop binaries.
 - **Idempotent `App::ui`:** CPUI may run `App::ui` twice per frame when input or layout changes. Draining `mpsc::Receiver::try_recv()` is safe; never unconditionally increment counters or mutate unrelated state outside widget interaction branches (`.clicked()`, `.changed()`, etc.).
 - **No blocking work on the UI thread:** Run Git commands, verification checks, and agent turns on background threads and call `Waker::wake()` when emitting updates so idle windows draw nothing and consume no CPU.
 - **Prevent layout collapse:** Place `ui.resizable()` and `ui.scroll()` inside sized containers and chain `.fill()` (or explicit bounds) so panes and scroll views do not collapse to zero height/width.
@@ -38,16 +38,22 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 - **Git identity & branch names:** Pass `-c user.name=CPUI Agent -c user.email=cpui-agent@local` on internal commit/merge commands so operations work in environments without global Git config. Never hardcode `main` when inspecting or merging user repositories; always read and use `RepoInfo::current_branch` / `WorktreeHandle::base_branch`.
 - **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
+- **Windows desktop & subprocess hygiene:**
+  - Keep `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` at the top of `crates/cpui-agent-app/src/main.rs` so release `.exe` builds launch without a console window.
+  - Set `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows background subprocesses (`run_git`, `run_check_command`) so spawning Git or checks never flashes console windows.
+  - Use `cpui_agent_workspace::PYTHON_BIN` / `default_demo_check_command()` (`python` on Windows, `python3` on Unix) instead of hardcoding `python3`.
+  - Keep `JsonFileStore::default_data_dir()` using `%LOCALAPPDATA%\cpui-agent` (with `%APPDATA%` / `%USERPROFILE%` fallbacks) on Windows and XDG/`$HOME/.local/share/cpui-agent` on Unix.
 - **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` between steps so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
 - **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Preserve `SCHEMA_VERSION` compatibility (or add explicit migration logic when changing fields) and keep `mark_inflight_tasks_interrupted` so active/paused tasks from a previous run reload safely as `interrupted`.
 
 ## 5. Build, Test & Verification Requirements
 
-- **Toolchain & prerequisites:** Rust `1.89+` (`edition = "2024"`), `git`, `python3` (used by `mini-pricing` demo tests), and optionally `xvfb-run` for headless Linux launch checks.
+- **Toolchain & prerequisites:** Rust `1.89+` (`edition = "2024"`, formatted via `rustfmt.toml`), `git`, `python3`/`python` (used by `mini-pricing` demo tests), and optionally `xvfb-run` for headless Linux launch checks.
 - **Required checks before finishing code changes:**
   ```bash
+  cargo fmt --all --check
   cargo test --workspace
-  cargo clippy --workspace --all-targets
+  cargo clippy --workspace --all-targets -- -D warnings
   cargo build -p cpui-agent-app
   ```
   - All tests must pass with zero failures; Clippy must finish with zero warnings and zero errors.
@@ -55,15 +61,16 @@ Engineering guidelines and repository invariants for coding agents working on **
   - Prefer verifying real end-to-end behavior (real Git worktrees, real check execution, and running checks against merged main repos).
 - **Desktop launch smoke test** (required when modifying `main.rs`, window options, theme setup, or top-level layout):
   ```bash
-  timeout 3s xvfb-run -a ./target/debug/cpui-agent --data-dir /tmp/cpui-agent-smoke-test
-  rm -rf /tmp/cpui-agent-smoke-test
+  bash tools/smoke-test-linux.sh
   ```
-  Expect exit code `124` (window stayed running cleanly until `timeout` terminated it) with no panics or errors on stderr.
-- **Snapshot hygiene:** Keep `*.new.png` and `*.diff.png` snapshot artifacts untracked (already ignored in `.gitignore`).
+  Verifies the window stays running cleanly under `xvfb-run` until `timeout` (exit code `124`) with no stderr errors or panics.
+- **Artifact & snapshot hygiene:** Keep `/target`, `/dist/`, `*.new.png`, and `*.diff.png` untracked (already ignored in `.gitignore`).
 
-## 6. Git & Documentation Workflow
+## 6. Repository Tooling, Git & Documentation Workflow
 
+- **Keep `tools/` neat and documented:** Place developer/release helper scripts under `tools/` (never loose in the repo root) and keep `tools/README.md` updated whenever adding, renaming, or removing scripts.
 - Work on feature branches (`feat/...`, `fix/...`, `docs/...`, `refactor/...`). Do not push directly to `main` unless explicitly requested.
+- Cloud Windows `.exe` builds run via `.github/workflows/build-windows.yml` (`windows-latest`, `x86_64-pc-windows-msvc`) and can be fetched locally via `tools/download-windows-exe.ps1` or `tools/download-windows-exe.sh`.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
-- Keep `README.md` (crate table, CLI flags, quick-start commands, roadmap checkboxes) and `AGENTS.md` in sync whenever crate boundaries, workflows, or invariants change.
-- For visible changes to `crates/cpui-agent-app`, `crates/cpui-agent-orchestrator`, or `README.md`, keep commits focused and avoid committing generated demo directories (`.cpui-agent-demo/`) or build artifacts (`/target`).
+- Keep `README.md` (crate table, repository structure, CLI flags, Windows download instructions, roadmap checkboxes) and `AGENTS.md` in sync whenever crate boundaries, workflows, or invariants change.
+- For visible changes to `crates/cpui-agent-app`, `crates/cpui-agent-orchestrator`, or `README.md`, keep commits focused and avoid committing generated demo directories (`.cpui-agent-demo/`), downloaded binaries (`/dist/`), or build artifacts (`/target`).

@@ -130,7 +130,9 @@ mod tests {
             control_bg.checkpoint(&mut emit)
         });
 
-        let first = rx.recv_timeout(Duration::from_secs(2)).expect("paused event");
+        let first = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("paused event");
         assert_eq!(first, AgentEvent::Paused);
         assert!(control.is_paused());
 
@@ -156,7 +158,9 @@ mod tests {
             control_bg.checkpoint(&mut emit)
         });
 
-        let first = rx.recv_timeout(Duration::from_secs(2)).expect("paused event");
+        let first = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("paused event");
         assert_eq!(first, AgentEvent::Paused);
 
         control.cancel();

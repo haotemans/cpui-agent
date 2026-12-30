@@ -2,7 +2,7 @@ use cpui::{IconName, Ui};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineKind};
 use cpui_agent_workspace::FileChangeKind;
 
-use crate::app::{tinted, CpuiAgentApp, DETAIL_TABS, DetailTab};
+use crate::app::{CpuiAgentApp, DETAIL_TABS, DetailTab, tinted};
 use crate::views::sidebar::render_status_badge;
 
 pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
@@ -147,11 +147,7 @@ fn render_stepper(ui: &mut Ui<'_>, task: &TaskRecord) {
         TaskStatus::AwaitingApproval | TaskStatus::Merging => 4,
         TaskStatus::Merged { .. } => 6,
         TaskStatus::Paused { .. } | TaskStatus::Interrupted { .. } => {
-            if !task.check_runs.is_empty() {
-                2
-            } else {
-                1
-            }
+            if !task.check_runs.is_empty() { 2 } else { 1 }
         }
         TaskStatus::Rejected | TaskStatus::Cancelled | TaskStatus::Failed { .. } => {
             if task.review_summary.is_some() {
@@ -188,7 +184,10 @@ fn render_approval_banner(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRe
         .last()
         .map(|c| {
             if c.passed {
-                format!("Checks PASSED (attempt {}, {} ms)", c.attempt, c.duration_ms)
+                format!(
+                    "Checks PASSED (attempt {}, {} ms)",
+                    c.attempt, c.duration_ms
+                )
             } else {
                 format!("Checks FAILED (attempt {})", c.attempt)
             }
@@ -398,7 +397,9 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
         if task.check_runs.is_empty() {
             ui.empty("No check runs recorded yet")
                 .icon(IconName::Terminal)
-                .description("Verification commands run inside the task worktree after each worker attempt.");
+                .description(
+                    "Verification commands run inside the task worktree after each worker attempt.",
+                );
             return;
         }
 
@@ -423,7 +424,11 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
                             ui.badge(format!("exit {}", run.exit_code));
                             ui.badge(format!("{} ms", run.duration_ms));
                         });
-                        ui.text(format!("$ {}", run.command)).text_sm().mono().muted().selectable();
+                        ui.text(format!("$ {}", run.command))
+                            .text_sm()
+                            .mono()
+                            .muted()
+                            .selectable();
                         if !run.stdout.trim().is_empty() {
                             ui.text("stdout").text_sm().font_semibold().muted();
                             ui.column()

@@ -58,18 +58,21 @@ fn ui_full_mvp_demo_flow_approve_and_merge() {
 
     // Timeline should show check failure and approval verdict.
     let task = harness.app.selected_task().unwrap().clone();
-    assert!(task
-        .timeline
-        .iter()
-        .any(|e| e.title.contains("Checks FAILED")));
-    assert!(task
-        .timeline
-        .iter()
-        .any(|e| e.title.contains("targeted repair")));
-    assert!(task
-        .timeline
-        .iter()
-        .any(|e| e.title.contains("Review verdict: Approved")));
+    assert!(
+        task.timeline
+            .iter()
+            .any(|e| e.title.contains("Checks FAILED"))
+    );
+    assert!(
+        task.timeline
+            .iter()
+            .any(|e| e.title.contains("targeted repair"))
+    );
+    assert!(
+        task.timeline
+            .iter()
+            .any(|e| e.title.contains("Review verdict: Approved"))
+    );
 
     // Switch to Diff Review tab and confirm pricing.py diff renders.
     harness.click(Role::Tab, "Diff Review");
@@ -111,8 +114,17 @@ fn ui_full_mvp_demo_flow_approve_and_merge() {
 
     // Run real unittest directly against merged main demo repo.
     let demo_repo = tmp.path().join("demo-repo");
-    let out = Command::new("python3")
-        .args(["-m", "unittest", "discover", "-s", ".", "-p", "test_*.py", "-v"])
+    let out = Command::new(cpui_agent_workspace::PYTHON_BIN)
+        .args([
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            ".",
+            "-p",
+            "test_*.py",
+            "-v",
+        ])
         .current_dir(&demo_repo)
         .output()
         .unwrap();

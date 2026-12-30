@@ -57,6 +57,12 @@ pub struct DemoRepoInfo {
     pub default_task_prompt: String,
 }
 
+pub const PYTHON_BIN: &str = if cfg!(windows) { "python" } else { "python3" };
+
+pub fn default_demo_check_command() -> String {
+    format!("{PYTHON_BIN} -m unittest discover -s . -p \"test_*.py\" -v")
+}
+
 pub struct DemoRepoFixture;
 
 impl DemoRepoFixture {
@@ -73,11 +79,14 @@ impl DemoRepoFixture {
         fs::write(target_dir.join("test_pricing.py"), DEMO_TESTS)?;
 
         run_git(target_dir, &["add", "-A"])?;
-        run_git_commit(target_dir, &["commit", "-m", "Initial commit: mini-pricing baseline"])?;
+        run_git_commit(
+            target_dir,
+            &["commit", "-m", "Initial commit: mini-pricing baseline"],
+        )?;
 
         Ok(DemoRepoInfo {
             repo_path: target_dir.to_path_buf(),
-            default_check_command: "python3 -m unittest discover -s . -p \"test_*.py\" -v".to_string(),
+            default_check_command: default_demo_check_command(),
             default_task_title: "Add discount cap and safe split_total validation".to_string(),
             default_task_prompt: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
         })

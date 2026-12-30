@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use cpui::{App, Appearance, Color, IconName, Ui};
@@ -10,7 +10,9 @@ use cpui_agent_orchestrator::{
 };
 use cpui_agent_persistence::{JsonFileStore, PersistedProject, WorkspaceSettings};
 use cpui_agent_runtime::ScriptedAdapter;
-use cpui_agent_workspace::{DemoRepoFixture, GitWorkspaceManager, WorkspaceService};
+use cpui_agent_workspace::{
+    DemoRepoFixture, GitWorkspaceManager, WorkspaceService, default_demo_check_command,
+};
 
 use crate::views;
 
@@ -105,12 +107,7 @@ impl CpuiAgentApp {
             .iter()
             .find(|p| Some(&p.id) == selected_project_id.as_ref())
             .map(|p| (p.path.clone(), p.default_check_command.clone()))
-            .unwrap_or_else(|| {
-                (
-                    String::new(),
-                    "python3 -m unittest discover -s . -p \"test_*.py\" -v".to_string(),
-                )
-            });
+            .unwrap_or_else(|| (String::new(), default_demo_check_command()));
 
         let workspace_mgr = Arc::new(GitWorkspaceManager::new());
         let adapter = Arc::new(ScriptedAdapter::new(config.step_delay));
@@ -219,7 +216,10 @@ impl CpuiAgentApp {
                     .unwrap_or("repository")
                     .to_string();
                 let root_str = info.root_path.to_string_lossy().into_owned();
-                let id = format!("repo-{name}-{}", info.head_commit.chars().take(6).collect::<String>());
+                let id = format!(
+                    "repo-{name}-{}",
+                    info.head_commit.chars().take(6).collect::<String>()
+                );
                 let project = PersistedProject {
                     id: id.clone(),
                     name,
@@ -235,7 +235,10 @@ impl CpuiAgentApp {
                 self.inline_error = None;
                 self.sync_meta();
                 self.pending_toasts.push(PendingToast {
-                    message: format!("Opened repository `{}` on `{}`", project.name, project.base_branch),
+                    message: format!(
+                        "Opened repository `{}` on `{}`",
+                        project.name, project.base_branch
+                    ),
                     is_error: false,
                 });
             }
@@ -306,8 +309,11 @@ impl CpuiAgentApp {
             sidebar_width: self.sidebar_width,
             step_delay_ms: self.step_delay_ms,
         };
-        self.orchestrator
-            .sync_workspace_meta(self.projects.clone(), self.selected_project_id.clone(), settings);
+        self.orchestrator.sync_workspace_meta(
+            self.projects.clone(),
+            self.selected_project_id.clone(),
+            settings,
+        );
     }
 
     fn drain_events(&mut self, ui: &mut Ui<'_>) {
@@ -339,7 +345,11 @@ impl CpuiAgentApp {
 
     fn render_top_bar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        let active_count = self.tasks.iter().filter(|task| task.status.is_active()).count();
+        let active_count = self
+            .tasks
+            .iter()
+            .filter(|task| task.status.is_active())
+            .count();
         let approval_count = self
             .tasks
             .iter()
@@ -370,11 +380,17 @@ impl CpuiAgentApp {
                     ui.badge(format!("{active_count} active")).primary();
                 }
                 if approval_count > 0 {
-                    ui.badge(format!("{approval_count} awaiting review")).warning();
+                    ui.badge(format!("{approval_count} awaiting review"))
+                        .warning();
                 }
 
                 let mut appearance = self.appearance;
-                if ui.select(&mut appearance, &APPEARANCE_OPTIONS).w(108).small().changed() {
+                if ui
+                    .select(&mut appearance, &APPEARANCE_OPTIONS)
+                    .w(108)
+                    .small()
+                    .changed()
+                {
                     self.appearance = appearance;
                     ui.set_appearance(appearance);
                     self.sync_meta();
@@ -396,26 +412,23 @@ impl App for CpuiAgentApp {
         self.drain_events(ui);
 
         let t = ui.theme();
-        ui.column()
-            .fill()
-            .bg(t.background)
-            .children(|ui| {
-                self.render_top_bar(ui);
+        ui.column().fill().bg(t.background).children(|ui| {
+            self.render_top_bar(ui);
 
-                let mut sidebar_w = self.sidebar_width;
-                ui.column().fill().children(|ui| {
-                    ui.resizable(&mut sidebar_w)
-                        .min(260)
-                        .max(420)
-                        .first(|ui| {
-                            views::sidebar::render_sidebar(self, ui);
-                        })
-                        .second(|ui| {
-                            views::workspace::render_workspace(self, ui);
-                        });
-                });
-                self.sidebar_width = sidebar_w;
+            let mut sidebar_w = self.sidebar_width;
+            ui.column().fill().children(|ui| {
+                ui.resizable(&mut sidebar_w)
+                    .min(260)
+                    .max(420)
+                    .first(|ui| {
+                        views::sidebar::render_sidebar(self, ui);
+                    })
+                    .second(|ui| {
+                        views::workspace::render_workspace(self, ui);
+                    });
             });
+            self.sidebar_width = sidebar_w;
+        });
     }
 }
 

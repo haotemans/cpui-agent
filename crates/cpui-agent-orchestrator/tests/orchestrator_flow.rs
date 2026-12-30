@@ -1,7 +1,7 @@
 use std::fs;
 use std::process::Command;
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use cpui_agent_orchestrator::{
@@ -87,11 +87,18 @@ fn mvp_worker_fail_repair_pass_and_merge() {
     assert_ne!(awaiting.check_runs[0].exit_code, 0);
     assert!(awaiting.check_runs[1].passed);
     assert_eq!(awaiting.check_runs[1].exit_code, 0);
-    assert!(awaiting
-        .timeline
-        .iter()
-        .any(|e| e.title.contains("Changes Requested")));
-    assert!(awaiting.timeline.iter().any(|e| e.title.contains("Approved")));
+    assert!(
+        awaiting
+            .timeline
+            .iter()
+            .any(|e| e.title.contains("Changes Requested"))
+    );
+    assert!(
+        awaiting
+            .timeline
+            .iter()
+            .any(|e| e.title.contains("Approved"))
+    );
     assert!(awaiting.diff.unified_diff.contains("pricing.py"));
     assert!(awaiting.merge_commit.is_none());
 
@@ -106,8 +113,17 @@ fn mvp_worker_fail_repair_pass_and_merge() {
     assert!(merged.merge_commit.is_some());
 
     // Verify merged main repo runs the newly added unit tests and passes.
-    let out = Command::new("python3")
-        .args(["-m", "unittest", "discover", "-s", ".", "-p", "test_*.py", "-v"])
+    let out = Command::new(cpui_agent_workspace::PYTHON_BIN)
+        .args([
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            ".",
+            "-p",
+            "test_*.py",
+            "-v",
+        ])
         .current_dir(&demo.repo_path)
         .output()
         .unwrap();

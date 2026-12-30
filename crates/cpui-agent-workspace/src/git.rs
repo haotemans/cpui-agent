@@ -91,14 +91,7 @@ impl WorkspaceService for GitWorkspaceManager {
         let wt_str = worktree_path.to_string_lossy().into_owned();
         run_git(
             &repo.root_path,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch_name,
-                &wt_str,
-                base_branch,
-            ],
+            &["worktree", "add", "-b", &branch_name, &wt_str, base_branch],
         )?;
 
         Ok(WorktreeHandle {
@@ -253,7 +246,15 @@ impl WorkspaceService for GitWorkspaceManager {
 }
 
 pub(crate) fn run_git(cwd: &Path, args: &[&str]) -> Result<String, WorkspaceError> {
-    let output = Command::new("git").args(args).current_dir(cwd).output()?;
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(cwd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -305,14 +306,17 @@ mod tests {
 
         let diff1 = mgr.inspect_diff(&wt1).unwrap();
         assert_eq!(diff1.files.len(), 2);
-        assert!(diff1
-            .files
-            .iter()
-            .any(|f| f.path == "notes.txt" && f.kind == FileChangeKind::Added && f.additions == 1));
-        assert!(diff1
-            .files
-            .iter()
-            .any(|f| f.path == "README.md" && f.kind == FileChangeKind::Modified));
+        assert!(
+            diff1.files.iter().any(|f| f.path == "notes.txt"
+                && f.kind == FileChangeKind::Added
+                && f.additions == 1)
+        );
+        assert!(
+            diff1
+                .files
+                .iter()
+                .any(|f| f.path == "README.md" && f.kind == FileChangeKind::Modified)
+        );
         assert!(diff1.unified_diff.contains("hello from wt1"));
         assert!(!diff1.unified_diff.contains("hello from wt2"));
 
@@ -373,8 +377,17 @@ mod tests {
     fn demo_repo_baseline_tests_pass() {
         let tmp = tempdir().unwrap();
         let demo = DemoRepoFixture::create_or_reset(&tmp.path().join("demo")).unwrap();
-        let output = Command::new("python3")
-            .args(["-m", "unittest", "discover", "-s", ".", "-p", "test_*.py", "-v"])
+        let output = Command::new(crate::demo::PYTHON_BIN)
+            .args([
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                ".",
+                "-p",
+                "test_*.py",
+                "-v",
+            ])
             .current_dir(&demo.repo_path)
             .output()
             .unwrap();

@@ -137,16 +137,35 @@ impl JsonFileStore {
     }
 
     pub fn default_data_dir() -> PathBuf {
-        if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(xdg).join("cpui-agent");
+        #[cfg(windows)]
+        {
+            if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+                return PathBuf::from(local).join("cpui-agent");
+            }
+            if let Some(roaming) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+                return PathBuf::from(roaming).join("cpui-agent");
+            }
+            if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join("cpui-agent");
+            }
+            return env::temp_dir().join("cpui-agent");
         }
-        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("cpui-agent");
+        #[cfg(not(windows))]
+        {
+            if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+                return PathBuf::from(xdg).join("cpui-agent");
+            }
+            if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("cpui-agent");
+            }
+            env::temp_dir().join("cpui-agent")
         }
-        env::temp_dir().join("cpui-agent")
     }
 
     pub fn load(&self) -> Result<PersistedWorkspace, PersistenceError> {

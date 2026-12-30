@@ -343,21 +343,24 @@ impl ScriptedAdapter {
             match &request.last_check {
                 None => ReviewOutcome::ChangesRequested {
                     summary: "Verification check evidence is required before approval.".to_string(),
-                    targeted_instructions: "Run the configured check command and attach stdout/stderr evidence.".to_string(),
+                    targeted_instructions:
+                        "Run the configured check command and attach stdout/stderr evidence."
+                            .to_string(),
                 },
                 Some(check) if !check.passed => {
                     let failure_line = extract_failure_line(&check.stderr, &check.stdout);
-                    let targeted_instructions =
-                        if failure_line.contains("ZeroDivisionError") || check.stderr.contains("split_total") {
-                            format!(
-                                "Check failed ({failure_line}). Guard split_total in pricing.py to raise ValueError(\"parts must be positive\") when parts <= 0."
-                            )
-                        } else {
-                            format!(
-                                "Check command `{}` exited with {}: {}. Apply a targeted repair and re-run checks.",
-                                check.command, check.exit_code, failure_line
-                            )
-                        };
+                    let targeted_instructions = if failure_line.contains("ZeroDivisionError")
+                        || check.stderr.contains("split_total")
+                    {
+                        format!(
+                            "Check failed ({failure_line}). Guard split_total in pricing.py to raise ValueError(\"parts must be positive\") when parts <= 0."
+                        )
+                    } else {
+                        format!(
+                            "Check command `{}` exited with {}: {}. Apply a targeted repair and re-run checks.",
+                            check.command, check.exit_code, failure_line
+                        )
+                    };
                     ReviewOutcome::ChangesRequested {
                         summary: format!(
                             "Verification failed (exit {}): {failure_line}",
@@ -574,13 +577,23 @@ class PricingTests(unittest.TestCase):
     }
 
     fn run_python_tests(dir: &Path) -> CheckEvidence {
-        let output = Command::new("python3")
-            .args(["-m", "unittest", "discover", "-s", ".", "-p", "test_*.py", "-v"])
+        let python_bin = if cfg!(windows) { "python" } else { "python3" };
+        let output = Command::new(python_bin)
+            .args([
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                ".",
+                "-p",
+                "test_*.py",
+                "-v",
+            ])
             .current_dir(dir)
             .output()
-            .expect("run python3 unittest");
+            .expect("run python unittest");
         CheckEvidence {
-            command: "python3 -m unittest discover -s . -p \"test_*.py\" -v".to_string(),
+            command: format!("{python_bin} -m unittest discover -s . -p \"test_*.py\" -v"),
             passed: output.status.success(),
             exit_code: output.status.code().unwrap_or(-1),
             duration_ms: 10,

@@ -46,8 +46,46 @@ cargo run -p cpui-agent-app -- --demo
 
 Optional CLI flags:
 
-- `--data-dir <path>` — override the default local state and worktrees directory (`$XDG_DATA_HOME/cpui-agent` or `~/.local/share/cpui-agent`).
+- `--data-dir <path>` — override the default local state and worktrees directory (`$XDG_DATA_HOME/cpui-agent` or `~/.local/share/cpui-agent` on Linux/macOS; `%LOCALAPPDATA%\cpui-agent` on Windows).
 - `--demo` — bootstrap the `mini-pricing` demo repository and immediately start the scripted Worker/Reviewer MVP task.
+
+## Repository structure
+
+```text
+cpui-agent/
+├── .github/workflows/
+│   ├── build-windows.yml   # Cloud build, package, upload & release Windows cpui-agent.exe
+│   └── ci.yml              # Format, Clippy, Linux/Windows tests & Xvfb smoke test
+├── crates/
+│   ├── cpui-agent-app/          # CPUI 0.4.3 desktop shell & headless UI tests
+│   ├── cpui-agent-orchestrator/ # Multi-session coordinator & retry loop
+│   ├── cpui-agent-persistence/  # Atomic local JSON store & interruption recovery
+│   ├── cpui-agent-runtime/      # Pi-compatible AgentAdapter & ScriptedAdapter
+│   └── cpui-agent-workspace/    # Isolated Git worktrees, diff, merge & demo fixture
+├── tools/                  # Download & verification scripts (see tools/README.md)
+├── AGENTS.md               # Engineering guidelines & invariants for coding agents
+├── Cargo.toml              # Workspace manifest & dev/release profiles
+├── README.md
+└── rustfmt.toml            # Canonical Rust 2024 formatting config
+```
+
+## Cloud Windows `.exe` build & download
+
+Every push to `main`, `feat/**`, `release/**`, tags `v*`, and pull requests to `main` triggers the **`Build Windows EXE`** GitHub Actions workflow (`windows-latest`, `x86_64-pc-windows-msvc`), which runs tests, builds the stripped GUI release binary (`windows_subsystem = "windows"`), and uploads the `cpui-agent-windows-x64` artifact (`cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt`).
+
+- **Browser:** Open **Actions → Build Windows EXE → latest green run → Artifacts → `cpui-agent-windows-x64`**.
+- **PowerShell (Windows):**
+  ```powershell
+  .\tools\download-windows-exe.ps1
+  # Or pull from a feature branch:
+  .\tools\download-windows-exe.ps1 -Branch feat/cpui-mvp
+  .\dist\windows\cpui-agent.exe --demo
+  ```
+- **Bash (Linux / macOS / Git Bash):**
+  ```bash
+  ./tools/download-windows-exe.sh --branch feat/cpui-mvp
+  ```
+- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt`.
 
 ## MVP milestone
 
