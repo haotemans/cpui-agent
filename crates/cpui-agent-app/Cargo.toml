@@ -1,0 +1,25 @@
+[package]
+name = "cpui-agent-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "cpui_agent_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cpui-agent"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+cpui-agent-orchestrator = { path = "../cpui-agent-orchestrator" }
+cpui-agent-persistence = { path = "../cpui-agent-persistence" }
+cpui-agent-runtime = { path = "../cpui-agent-runtime" }
+cpui-agent-workspace = { path = "../cpui-agent-workspace" }
+
+[dev-dependencies]
+cpui-test.workspace = true
+tempfile.workspace = true

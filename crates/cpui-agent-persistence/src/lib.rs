@@ -1,0 +1,316 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Error)]
+pub enum PersistenceError {
+    #[error("persistence I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("persistence JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedProject {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub base_branch: String,
+    pub default_check_command: String,
+    pub is_demo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedFileDiffStat {
+    pub path: String,
+    pub kind: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedTimelineEntry {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    pub attempt: u32,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub passed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedCheckRun {
+    pub attempt: u32,
+    pub command: String,
+    pub passed: bool,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedTask {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub check_command: String,
+    pub adapter_id: String,
+    pub status: String,
+    pub status_detail: Option<String>,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub branch_name: Option<String>,
+    pub worktree_path: Option<String>,
+    pub repo_path: String,
+    pub base_branch: String,
+    pub base_commit: Option<String>,
+    pub merge_commit: Option<String>,
+    pub timeline: Vec<PersistedTimelineEntry>,
+    pub check_runs: Vec<PersistedCheckRun>,
+    pub diff_files: Vec<PersistedFileDiffStat>,
+    pub total_additions: usize,
+    pub total_deletions: usize,
+    pub unified_diff: String,
+    pub review_summary: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceSettings {
+    pub appearance: String,
+    pub sidebar_width: f32,
+    pub step_delay_ms: u64,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            appearance: "system".to_string(),
+            sidebar_width: 300.0,
+            step_delay_ms: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedWorkspace {
+    pub schema_version: u32,
+    pub projects: Vec<PersistedProject>,
+    pub selected_project_id: Option<String>,
+    pub tasks: Vec<PersistedTask>,
+    pub settings: WorkspaceSettings,
+}
+
+impl Default for PersistedWorkspace {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            projects: Vec::new(),
+            selected_project_id: None,
+            tasks: Vec::new(),
+            settings: WorkspaceSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JsonFileStore {
+    path: PathBuf,
+}
+
+impl JsonFileStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
+    pub fn default_data_dir() -> PathBuf {
+        if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("cpui-agent");
+        }
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("cpui-agent");
+        }
+        env::temp_dir().join("cpui-agent")
+    }
+
+    pub fn load(&self) -> Result<PersistedWorkspace, PersistenceError> {
+        if !self.path.exists() {
+            return Ok(PersistedWorkspace::default());
+        }
+        let raw = fs::read_to_string(&self.path)?;
+        let mut workspace: PersistedWorkspace = serde_json::from_str(&raw)?;
+        mark_inflight_tasks_interrupted(&mut workspace);
+        Ok(workspace)
+    }
+
+    pub fn save(&self, workspace: &PersistedWorkspace) -> Result<(), PersistenceError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let serialized = serde_json::to_string_pretty(workspace)?;
+        let tmp_path = self.path.with_extension("json.tmp");
+        fs::write(&tmp_path, serialized)?;
+        fs::rename(&tmp_path, &self.path)?;
+        Ok(())
+    }
+}
+
+pub fn mark_inflight_tasks_interrupted(workspace: &mut PersistedWorkspace) {
+    for task in &mut workspace.tasks {
+        let is_inflight = matches!(
+            task.status.as_str(),
+            "queued"
+                | "creating_worktree"
+                | "worker_running"
+                | "checks_running"
+                | "reviewer_running"
+                | "paused"
+                | "merging"
+        );
+        if is_inflight {
+            let previous = task.status.clone();
+            task.status = "interrupted".to_string();
+            task.status_detail = Some(previous.clone());
+            let next_id = task.timeline.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+            task.timeline.push(PersistedTimelineEntry {
+                id: next_id,
+                timestamp_ms: task.updated_at_ms,
+                attempt: task.attempt,
+                kind: "system".to_string(),
+                title: "Session interrupted".to_string(),
+                detail: format!(
+                    "Previous session ended while task was in stage `{previous}`. You can inspect or discard its worktree."
+                ),
+                passed: None,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn sample_task(id: &str, status: &str) -> PersistedTask {
+        PersistedTask {
+            id: id.to_string(),
+            project_id: "proj-1".to_string(),
+            title: "Sample".to_string(),
+            prompt: "Do work".to_string(),
+            check_command: "python3 -m unittest".to_string(),
+            adapter_id: "scripted-mvp".to_string(),
+            status: status.to_string(),
+            status_detail: None,
+            attempt: 1,
+            max_attempts: 3,
+            branch_name: Some(format!("cpui-agent/{id}")),
+            worktree_path: Some(format!("/tmp/wt/{id}")),
+            repo_path: "/tmp/repo".to_string(),
+            base_branch: "main".to_string(),
+            base_commit: Some("abc123".to_string()),
+            merge_commit: None,
+            timeline: vec![PersistedTimelineEntry {
+                id: 1,
+                timestamp_ms: 1000,
+                attempt: 1,
+                kind: "worker_message".to_string(),
+                title: "Worker".to_string(),
+                detail: "Started".to_string(),
+                passed: None,
+            }],
+            check_runs: vec![PersistedCheckRun {
+                attempt: 1,
+                command: "python3 -m unittest".to_string(),
+                passed: false,
+                exit_code: 1,
+                duration_ms: 42,
+                stdout: String::new(),
+                stderr: "ZeroDivisionError".to_string(),
+            }],
+            diff_files: vec![PersistedFileDiffStat {
+                path: "pricing.py".to_string(),
+                kind: "modified".to_string(),
+                additions: 4,
+                deletions: 0,
+            }],
+            total_additions: 4,
+            total_deletions: 0,
+            unified_diff: "+if max_discount_cents".to_string(),
+            review_summary: Some("Needs guard".to_string()),
+            created_at_ms: 1000,
+            updated_at_ms: 1500,
+        }
+    }
+
+    #[test]
+    fn round_trip_save_and_load_preserves_workspace_data() {
+        let tmp = tempdir().unwrap();
+        let store = JsonFileStore::new(tmp.path().join("workspace.json"));
+
+        let ws = PersistedWorkspace {
+            schema_version: SCHEMA_VERSION,
+            projects: vec![PersistedProject {
+                id: "proj-1".to_string(),
+                name: "mini-pricing".to_string(),
+                path: "/tmp/repo".to_string(),
+                base_branch: "main".to_string(),
+                default_check_command: "python3 -m unittest".to_string(),
+                is_demo: true,
+            }],
+            selected_project_id: Some("proj-1".to_string()),
+            tasks: vec![sample_task("task-001", "awaiting_approval")],
+            settings: WorkspaceSettings {
+                appearance: "dark".to_string(),
+                sidebar_width: 320.0,
+                step_delay_ms: 150,
+            },
+        };
+
+        store.save(&ws).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded, ws);
+    }
+
+    #[test]
+    fn inflight_tasks_transition_to_interrupted_on_load() {
+        let tmp = tempdir().unwrap();
+        let store = JsonFileStore::new(tmp.path().join("workspace.json"));
+
+        let ws = PersistedWorkspace {
+            tasks: vec![
+                sample_task("task-run", "worker_running"),
+                sample_task("task-done", "awaiting_approval"),
+            ],
+            ..PersistedWorkspace::default()
+        };
+        store.save(&ws).unwrap();
+
+        let loaded = store.load().unwrap();
+        let run_task = loaded.tasks.iter().find(|t| t.id == "task-run").unwrap();
+        assert_eq!(run_task.status, "interrupted");
+        assert_eq!(run_task.status_detail.as_deref(), Some("worker_running"));
+        assert_eq!(run_task.timeline.len(), 2);
+        assert!(run_task.timeline[1].title.contains("interrupted"));
+
+        let done_task = loaded.tasks.iter().find(|t| t.id == "task-done").unwrap();
+        assert_eq!(done_task.status, "awaiting_approval");
+    }
+}

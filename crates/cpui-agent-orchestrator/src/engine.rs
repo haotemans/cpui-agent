@@ -1,0 +1,984 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
+
+use cpui_agent_persistence::{
+    JsonFileStore, PersistedProject, PersistedWorkspace, SCHEMA_VERSION, WorkspaceSettings,
+};
+use cpui_agent_runtime::{
+    AgentAdapter, AgentEvent, AgentRole, AgentTurnRequest, CheckEvidence, ExecutionControl,
+    ReviewOutcome, RuntimeError,
+};
+use cpui_agent_workspace::{WorkspaceService, WorktreeHandle};
+use thiserror::Error;
+
+use crate::model::{
+    CheckRunRecord, NewTaskRequest, OrchestratorEvent, RetryPolicy, TaskRecord, TaskStatus,
+    TimelineKind, now_ms,
+};
+
+#[derive(Debug, Error)]
+pub enum OrchestratorError {
+    #[error("task not found: {0}")]
+    TaskNotFound(String),
+    #[error("invalid task state `{status}` for action `{action}`")]
+    InvalidState {
+        status: &'static str,
+        action: &'static str,
+    },
+    #[error("missing worktree for task: {0}")]
+    MissingWorktree(String),
+    #[error("workspace error: {0}")]
+    Workspace(#[from] cpui_agent_workspace::WorkspaceError),
+}
+
+pub struct OrchestratorConfig {
+    pub worktrees_root: PathBuf,
+    pub retry_policy: RetryPolicy,
+    pub adapter: Arc<dyn AgentAdapter>,
+    pub workspace: Arc<dyn WorkspaceService>,
+    pub store: Option<Arc<JsonFileStore>>,
+}
+
+#[derive(Default)]
+struct WorkspaceMeta {
+    projects: Vec<PersistedProject>,
+    selected_project_id: Option<String>,
+    settings: WorkspaceSettings,
+}
+
+type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+struct Inner {
+    config: OrchestratorConfig,
+    tasks: Mutex<HashMap<String, TaskRecord>>,
+    task_order: Mutex<Vec<String>>,
+    controls: Mutex<HashMap<String, ExecutionControl>>,
+    next_seq: Mutex<u64>,
+    event_tx: Mutex<Sender<OrchestratorEvent>>,
+    wake: Mutex<Option<WakeFn>>,
+    meta: Mutex<WorkspaceMeta>,
+}
+
+#[derive(Clone)]
+pub struct Orchestrator {
+    inner: Arc<Inner>,
+}
+
+impl Orchestrator {
+    pub fn new(config: OrchestratorConfig, event_tx: Sender<OrchestratorEvent>) -> Self {
+        Self::with_initial_workspace(config, event_tx, None)
+    }
+
+    pub fn with_initial_workspace(
+        config: OrchestratorConfig,
+        event_tx: Sender<OrchestratorEvent>,
+        initial: Option<PersistedWorkspace>,
+    ) -> Self {
+        let mut tasks_map = HashMap::new();
+        let mut order = Vec::new();
+        let mut max_seq = 0u64;
+        let mut meta = WorkspaceMeta::default();
+
+        if let Some(ws) = initial {
+            meta.projects = ws.projects;
+            meta.selected_project_id = ws.selected_project_id;
+            meta.settings = ws.settings;
+            for pt in ws.tasks {
+                if let Some(num) = pt
+                    .id
+                    .strip_prefix("task-")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    max_seq = max_seq.max(num);
+                }
+                let record = TaskRecord::from_persisted(pt);
+                order.push(record.id.clone());
+                tasks_map.insert(record.id.clone(), record);
+            }
+        }
+
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                tasks: Mutex::new(tasks_map),
+                task_order: Mutex::new(order),
+                controls: Mutex::new(HashMap::new()),
+                next_seq: Mutex::new(max_seq + 1),
+                event_tx: Mutex::new(event_tx),
+                wake: Mutex::new(None),
+                meta: Mutex::new(meta),
+            }),
+        }
+    }
+
+    pub fn set_wake_callback(&self, wake: WakeFn) {
+        let mut guard = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(wake);
+    }
+
+    pub fn sync_workspace_meta(
+        &self,
+        projects: Vec<PersistedProject>,
+        selected_project_id: Option<String>,
+        settings: WorkspaceSettings,
+    ) {
+        {
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.projects = projects;
+            meta.selected_project_id = selected_project_id;
+            meta.settings = settings;
+        }
+        self.persist_all();
+    }
+
+    pub fn list_tasks(&self) -> Vec<TaskRecord> {
+        let order = self
+            .inner
+            .task_order
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        order
+            .iter()
+            .filter_map(|id| tasks.get(id).cloned())
+            .collect()
+    }
+
+    pub fn get_task(&self, task_id: &str) -> Option<TaskRecord> {
+        let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.get(task_id).cloned()
+    }
+
+    pub fn start_task(&self, req: NewTaskRequest) -> Result<String, OrchestratorError> {
+        let task_id = {
+            let mut seq = self.inner.next_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let id = format!("task-{:03}", *seq);
+            *seq += 1;
+            id
+        };
+
+        let now = now_ms();
+        let mut record = TaskRecord {
+            id: task_id.clone(),
+            project_id: req.project_id.clone(),
+            title: req.title.clone(),
+            prompt: req.prompt.clone(),
+            check_command: req.check_command.clone(),
+            adapter_id: self.inner.config.adapter.id().to_string(),
+            status: TaskStatus::Queued,
+            attempt: 0,
+            max_attempts: self.inner.config.retry_policy.max_worker_attempts.max(1),
+            worktree: None,
+            repo_path: req.repo_path.clone(),
+            base_branch: req.base_branch.clone(),
+            merge_commit: None,
+            timeline: Vec::new(),
+            check_runs: Vec::new(),
+            diff: Default::default(),
+            review_summary: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        record.push_timeline(
+            0,
+            TimelineKind::System,
+            "Task queued",
+            format!(
+                "Adapter `{}` assigned for repository `{}` (base `{}`).",
+                self.inner.config.adapter.id(),
+                req.repo_path.display(),
+                req.base_branch
+            ),
+            None,
+        );
+
+        let control = ExecutionControl::new();
+        {
+            let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks.insert(task_id.clone(), record.clone());
+        }
+        {
+            let mut order = self
+                .inner
+                .task_order
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            order.push(task_id.clone());
+        }
+        {
+            let mut controls = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            controls.insert(task_id.clone(), control.clone());
+        }
+
+        self.emit_snapshot(&record);
+        self.persist_all();
+
+        let orch = self.clone();
+        let tid = task_id.clone();
+        thread::spawn(move || {
+            orch.run_task_thread(&tid, req, control);
+        });
+
+        Ok(task_id)
+    }
+
+    pub fn pause_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let control = self
+            .inner
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+        control.pause();
+        Ok(())
+    }
+
+    pub fn resume_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let control = self
+            .inner
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+        control.resume();
+        Ok(())
+    }
+
+    pub fn cancel_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let control = self
+            .inner
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+        control.cancel();
+        Ok(())
+    }
+
+    pub fn approve_and_merge(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let (handle, title) = {
+            let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let task = tasks
+                .get_mut(task_id)
+                .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+            if task.status != TaskStatus::AwaitingApproval {
+                return Err(OrchestratorError::InvalidState {
+                    status: task.status.label(),
+                    action: "approve_and_merge",
+                });
+            }
+            let handle = task
+                .worktree
+                .clone()
+                .ok_or_else(|| OrchestratorError::MissingWorktree(task_id.to_string()))?;
+            let title = task.title.clone();
+            task.status = TaskStatus::Merging;
+            task.push_timeline(
+                task.attempt,
+                TimelineKind::Approval,
+                "Approval granted",
+                format!(
+                    "Committing worktree changes and merging `{}` into `{}`.",
+                    handle.branch_name, handle.base_branch
+                ),
+                Some(true),
+            );
+            let snap = task.clone();
+            drop(tasks);
+            self.emit_snapshot(&snap);
+            (handle, title)
+        };
+        self.persist_all();
+
+        let orch = self.clone();
+        let tid = task_id.to_string();
+        thread::spawn(move || {
+            let commit_msg = format!("feat({tid}): {title}");
+            match orch
+                .inner
+                .config
+                .workspace
+                .commit_and_merge(&handle, &commit_msg)
+            {
+                Ok(result) => {
+                    let short = result.merge_commit.chars().take(10).collect::<String>();
+                    orch.mutate_and_emit(&tid, |task| {
+                        task.merge_commit = Some(result.merge_commit.clone());
+                        task.status = TaskStatus::Merged {
+                            merge_commit: result.merge_commit.clone(),
+                        };
+                        task.push_timeline(
+                            task.attempt,
+                            TimelineKind::Approval,
+                            "Merged to base branch",
+                            format!(
+                                "Merged `{}` into `{}` at commit `{}` and cleaned up worktree.",
+                                handle.branch_name, result.merged_into_branch, short
+                            ),
+                            Some(true),
+                        );
+                    });
+                    orch.emit_toast(format!("Merged {tid} into {}", result.merged_into_branch), false);
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    orch.mutate_and_emit(&tid, |task| {
+                        task.status = TaskStatus::AwaitingApproval;
+                        task.push_timeline(
+                            task.attempt,
+                            TimelineKind::Error,
+                            "Merge failed — changes kept in worktree",
+                            msg.clone(),
+                            Some(false),
+                        );
+                    });
+                    orch.emit_toast(format!("Merge failed for {tid}: {msg}"), true);
+                }
+            }
+            orch.persist_all();
+        });
+
+        Ok(())
+    }
+
+    pub fn reject_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let handle = {
+            let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let task = tasks
+                .get(task_id)
+                .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+            let allowed = matches!(
+                task.status,
+                TaskStatus::AwaitingApproval
+                    | TaskStatus::Failed { .. }
+                    | TaskStatus::Interrupted { .. }
+            );
+            if !allowed {
+                return Err(OrchestratorError::InvalidState {
+                    status: task.status.label(),
+                    action: "reject_task",
+                });
+            }
+            task.worktree.clone()
+        };
+
+        let orch = self.clone();
+        let tid = task_id.to_string();
+        thread::spawn(move || {
+            let mut cleanup_note = "Rejected by user; no worktree remained.".to_string();
+            if let Some(wt) = handle {
+                match orch.inner.config.workspace.discard_worktree(&wt) {
+                    Ok(()) => {
+                        cleanup_note = format!(
+                            "Rejected by user. Discarded worktree `{}` and branch `{}`; base branch untouched.",
+                            wt.worktree_path.display(),
+                            wt.branch_name
+                        );
+                    }
+                    Err(err) => {
+                        cleanup_note = format!(
+                            "Rejected by user. Warning while discarding worktree: {err}"
+                        );
+                    }
+                }
+            }
+            orch.mutate_and_emit(&tid, |task| {
+                task.status = TaskStatus::Rejected;
+                task.push_timeline(
+                    task.attempt,
+                    TimelineKind::Approval,
+                    "Changes rejected",
+                    cleanup_note.clone(),
+                    Some(false),
+                );
+            });
+            orch.emit_toast(format!("Rejected and discarded {tid}"), false);
+            orch.persist_all();
+        });
+
+        Ok(())
+    }
+
+    fn run_task_thread(&self, task_id: &str, req: NewTaskRequest, control: ExecutionControl) {
+        let outcome = self.execute_workflow(task_id, &req, &control);
+        if let Err(err) = outcome {
+            match err {
+                WorkflowError::Cancelled(handle) => {
+                    if let Some(wt) = handle {
+                        let _ = self.inner.config.workspace.discard_worktree(&wt);
+                    }
+                    self.mutate_and_emit(task_id, |task| {
+                        task.status = TaskStatus::Cancelled;
+                        task.push_timeline(
+                            task.attempt,
+                            TimelineKind::System,
+                            "Task cancelled",
+                            "Execution cancelled by user and worktree discarded.",
+                            None,
+                        );
+                    });
+                    self.emit_toast(format!("Cancelled {task_id}"), false);
+                }
+                WorkflowError::Failed(reason) => {
+                    self.mutate_and_emit(task_id, |task| {
+                        task.status = TaskStatus::Failed {
+                            reason: reason.clone(),
+                        };
+                        task.push_timeline(
+                            task.attempt,
+                            TimelineKind::Error,
+                            "Task failed",
+                            reason.clone(),
+                            Some(false),
+                        );
+                    });
+                    self.emit_toast(format!("Task {task_id} failed: {reason}"), true);
+                }
+            }
+        }
+        {
+            let mut controls = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            controls.remove(task_id);
+        }
+        self.persist_all();
+    }
+
+    fn execute_workflow(
+        &self,
+        task_id: &str,
+        req: &NewTaskRequest,
+        control: &ExecutionControl,
+    ) -> Result<(), WorkflowError> {
+        self.checkpoint_stage(task_id, "creating_worktree", None, control)?;
+
+        self.mutate_and_emit(task_id, |task| {
+            task.status = TaskStatus::CreatingWorktree;
+            task.push_timeline(
+                0,
+                TimelineKind::System,
+                "Creating isolated Git worktree",
+                format!("Branching from `{}`.", req.base_branch),
+                None,
+            );
+        });
+
+        let worktree = self
+            .inner
+            .config
+            .workspace
+            .create_worktree(
+                &req.repo_path,
+                &self.inner.config.worktrees_root,
+                task_id,
+                &req.base_branch,
+            )
+            .map_err(|e| WorkflowError::Failed(e.to_string()))?;
+
+        self.mutate_and_emit(task_id, |task| {
+            task.worktree = Some(worktree.clone());
+            task.push_timeline(
+                0,
+                TimelineKind::System,
+                "Worktree ready",
+                format!(
+                    "Branch `{}` at `{}`",
+                    worktree.branch_name,
+                    worktree.worktree_path.display()
+                ),
+                Some(true),
+            );
+        });
+        self.persist_all();
+
+        let max_attempts = self.inner.config.retry_policy.max_worker_attempts.max(1);
+        let mut review_feedback: Option<String> = None;
+
+        for attempt in 1..=max_attempts {
+            self.checkpoint_stage(task_id, "worker", Some(&worktree), control)?;
+
+            // Worker turn.
+            self.mutate_and_emit(task_id, |task| {
+                task.attempt = attempt;
+                task.status = TaskStatus::WorkerRunning { attempt };
+            });
+
+            let worker_req = AgentTurnRequest {
+                task_id: task_id.to_string(),
+                task_title: req.title.clone(),
+                prompt: req.prompt.clone(),
+                role: AgentRole::Worker,
+                attempt,
+                worktree_path: worktree.worktree_path.clone(),
+                changed_files: Vec::new(),
+                unified_diff: String::new(),
+                last_check: None,
+                review_feedback: review_feedback.clone(),
+            };
+
+            let resume_status = TaskStatus::WorkerRunning { attempt };
+            let mut emit_worker = |ev: AgentEvent| {
+                self.record_agent_event(task_id, attempt, &resume_status, ev);
+            };
+            self.inner
+                .config
+                .adapter
+                .run_turn(&worker_req, control, &mut emit_worker)
+                .map_err(|e| map_runtime_err(e, Some(&worktree)))?;
+
+            // Inspect real worktree diff.
+            let diff = self
+                .inner
+                .config
+                .workspace
+                .inspect_diff(&worktree)
+                .map_err(|e| WorkflowError::Failed(e.to_string()))?;
+            let changed_files: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+            self.mutate_and_emit(task_id, |task| {
+                task.diff = diff.clone();
+            });
+            self.persist_all();
+
+            self.checkpoint_stage(task_id, "checks", Some(&worktree), control)?;
+
+            // Run real verification command inside worktree.
+            self.mutate_and_emit(task_id, |task| {
+                task.status = TaskStatus::ChecksRunning { attempt };
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::CheckRun,
+                    format!("Running checks (attempt {attempt})"),
+                    req.check_command.clone(),
+                    None,
+                );
+            });
+
+            let check = run_check_command(&worktree.worktree_path, &req.check_command)
+                .map_err(|e| WorkflowError::Failed(e.to_string()))?;
+            let check_record = CheckRunRecord {
+                attempt,
+                command: check.command.clone(),
+                passed: check.passed,
+                exit_code: check.exit_code,
+                duration_ms: check.duration_ms,
+                stdout: check.stdout.clone(),
+                stderr: check.stderr.clone(),
+            };
+            let check_detail = format_check_detail(&check);
+            self.mutate_and_emit(task_id, |task| {
+                task.check_runs.push(check_record.clone());
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::CheckRun,
+                    if check.passed {
+                        format!(
+                            "Checks PASSED (attempt {attempt}, {} ms)",
+                            check.duration_ms
+                        )
+                    } else {
+                        format!(
+                            "Checks FAILED (attempt {attempt}, exit {})",
+                            check.exit_code
+                        )
+                    },
+                    check_detail,
+                    Some(check.passed),
+                );
+            });
+            self.persist_all();
+
+            self.checkpoint_stage(task_id, "reviewer", Some(&worktree), control)?;
+
+            // Reviewer turn.
+            self.mutate_and_emit(task_id, |task| {
+                task.status = TaskStatus::ReviewerRunning { attempt };
+            });
+
+            let reviewer_req = AgentTurnRequest {
+                task_id: task_id.to_string(),
+                task_title: req.title.clone(),
+                prompt: req.prompt.clone(),
+                role: AgentRole::Reviewer,
+                attempt,
+                worktree_path: worktree.worktree_path.clone(),
+                changed_files,
+                unified_diff: diff.unified_diff.clone(),
+                last_check: Some(check),
+                review_feedback: review_feedback.clone(),
+            };
+            let rev_resume_status = TaskStatus::ReviewerRunning { attempt };
+            let mut emit_reviewer = |ev: AgentEvent| {
+                self.record_agent_event(task_id, attempt, &rev_resume_status, ev);
+            };
+            let review_res = self
+                .inner
+                .config
+                .adapter
+                .run_turn(&reviewer_req, control, &mut emit_reviewer)
+                .map_err(|e| map_runtime_err(e, Some(&worktree)))?;
+
+            match review_res.review_outcome {
+                Some(ReviewOutcome::Approved { summary }) => {
+                    let final_diff = self
+                        .inner
+                        .config
+                        .workspace
+                        .inspect_diff(&worktree)
+                        .unwrap_or(diff);
+                    self.mutate_and_emit(task_id, |task| {
+                        task.diff = final_diff;
+                        task.review_summary = Some(summary.clone());
+                        task.status = TaskStatus::AwaitingApproval;
+                        task.push_timeline(
+                            attempt,
+                            TimelineKind::Approval,
+                            "Ready for human review — approve to merge or reject to discard",
+                            summary,
+                            Some(true),
+                        );
+                    });
+                    self.emit_toast(format!("Task {task_id} is ready for approval"), false);
+                    return Ok(());
+                }
+                Some(ReviewOutcome::ChangesRequested {
+                    summary,
+                    targeted_instructions,
+                }) => {
+                    review_feedback = Some(targeted_instructions.clone());
+                    self.mutate_and_emit(task_id, |task| {
+                        task.review_summary = Some(summary.clone());
+                        if attempt < max_attempts {
+                            task.push_timeline(
+                                attempt,
+                                TimelineKind::ReviewVerdict,
+                                format!(
+                                    "Reviewer requested targeted repair — retrying (attempt {})",
+                                    attempt + 1
+                                ),
+                                targeted_instructions,
+                                Some(false),
+                            );
+                        }
+                    });
+                    if attempt >= max_attempts {
+                        return Err(WorkflowError::Failed(format!(
+                            "Exhausted {max_attempts} attempt(s). Last review: {summary}"
+                        )));
+                    }
+                }
+                None => {
+                    return Err(WorkflowError::Failed(
+                        "Reviewer adapter did not submit a ReviewOutcome".to_string(),
+                    ));
+                }
+            }
+        }
+
+        Err(WorkflowError::Failed(format!(
+            "Exhausted {max_attempts} attempt(s) without approval"
+        )))
+    }
+
+    fn checkpoint_stage(
+        &self,
+        task_id: &str,
+        stage_name: &str,
+        worktree: Option<&WorktreeHandle>,
+        control: &ExecutionControl,
+    ) -> Result<(), WorkflowError> {
+        let mut resume_status: Option<TaskStatus> = None;
+        let mut emit = |ev: AgentEvent| match ev {
+            AgentEvent::Paused => {
+                self.mutate_and_emit(task_id, |task| {
+                    resume_status = Some(task.status.clone());
+                    task.status = TaskStatus::Paused {
+                        resume_stage: stage_name.to_string(),
+                    };
+                    task.push_timeline(
+                        task.attempt,
+                        TimelineKind::System,
+                        "Task paused",
+                        format!("Paused at stage `{stage_name}`."),
+                        None,
+                    );
+                });
+                self.persist_all();
+            }
+            AgentEvent::Resumed => {
+                self.mutate_and_emit(task_id, |task| {
+                    if let Some(prev) = resume_status.take() {
+                        task.status = prev;
+                    }
+                    task.push_timeline(
+                        task.attempt,
+                        TimelineKind::System,
+                        "Task resumed",
+                        format!("Resumed at stage `{stage_name}`."),
+                        None,
+                    );
+                });
+                self.persist_all();
+            }
+            _ => {}
+        };
+        control
+            .checkpoint(&mut emit)
+            .map_err(|e| map_runtime_err(e, worktree))
+    }
+
+    fn record_agent_event(
+        &self,
+        task_id: &str,
+        attempt: u32,
+        resume_status: &TaskStatus,
+        event: AgentEvent,
+    ) {
+        self.mutate_and_emit(task_id, |task| match event {
+            AgentEvent::TurnStarted {
+                role,
+                attempt,
+                adapter_id,
+            } => {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::System,
+                    format!("{role} turn started (attempt {attempt})"),
+                    format!("Adapter: {adapter_id}"),
+                    None,
+                );
+            }
+            AgentEvent::AssistantMessage { role, content } => {
+                let kind = match role {
+                    AgentRole::Worker => TimelineKind::WorkerMessage,
+                    AgentRole::Reviewer => TimelineKind::ReviewerMessage,
+                };
+                task.push_timeline(attempt, kind, format!("{role} message"), content, None);
+            }
+            AgentEvent::ToolExecutionStart {
+                role,
+                tool_name,
+                arguments_summary,
+                ..
+            } => {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::ToolCall,
+                    format!("{role} tool start: {tool_name}"),
+                    arguments_summary,
+                    None,
+                );
+            }
+            AgentEvent::ToolExecutionEnd {
+                role,
+                tool_name,
+                success,
+                output_summary,
+                ..
+            } => {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::ToolCall,
+                    format!("{role} tool end: {tool_name}"),
+                    output_summary,
+                    Some(success),
+                );
+            }
+            AgentEvent::ReviewSubmitted { outcome } => match outcome {
+                ReviewOutcome::Approved { summary } => {
+                    task.push_timeline(
+                        attempt,
+                        TimelineKind::ReviewVerdict,
+                        "Review verdict: Approved",
+                        summary,
+                        Some(true),
+                    );
+                }
+                ReviewOutcome::ChangesRequested {
+                    summary,
+                    targeted_instructions,
+                } => {
+                    task.push_timeline(
+                        attempt,
+                        TimelineKind::ReviewVerdict,
+                        "Review verdict: Changes Requested",
+                        format!("{summary}\nNext step: {targeted_instructions}"),
+                        Some(false),
+                    );
+                }
+            },
+            AgentEvent::Paused => {
+                task.status = TaskStatus::Paused {
+                    resume_stage: resume_status.label().to_string(),
+                };
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::System,
+                    "Task paused",
+                    format!("Paused during `{}`.", resume_status.label()),
+                    None,
+                );
+            }
+            AgentEvent::Resumed => {
+                task.status = resume_status.clone();
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::System,
+                    "Task resumed",
+                    format!("Resumed `{}`.", resume_status.label()),
+                    None,
+                );
+            }
+            AgentEvent::TurnFinished { role, summary } => {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::System,
+                    format!("{role} turn finished"),
+                    summary,
+                    Some(true),
+                );
+            }
+            AgentEvent::TurnFailed { role, error } => {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::Error,
+                    format!("{role} turn failed"),
+                    error,
+                    Some(false),
+                );
+            }
+        });
+    }
+
+    fn mutate_and_emit(&self, task_id: &str, f: impl FnOnce(&mut TaskRecord)) {
+        let snap = {
+            let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(task) = tasks.get_mut(task_id) else {
+                return;
+            };
+            f(task);
+            task.clone()
+        };
+        self.emit_snapshot(&snap);
+    }
+
+    fn emit_snapshot(&self, record: &TaskRecord) {
+        let _ = self
+            .inner
+            .event_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(OrchestratorEvent::TaskSnapshot(Box::new(record.clone())));
+        self.wake();
+    }
+
+    fn emit_toast(&self, message: String, is_error: bool) {
+        let _ = self
+            .inner
+            .event_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(OrchestratorEvent::Toast { message, is_error });
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(cb) = self
+            .inner
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            cb();
+        }
+    }
+
+    fn persist_all(&self) {
+        let Some(store) = &self.inner.config.store else {
+            return;
+        };
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let tasks = self
+            .list_tasks()
+            .into_iter()
+            .map(|t| t.to_persisted())
+            .collect();
+        let ws = PersistedWorkspace {
+            schema_version: SCHEMA_VERSION,
+            projects: meta.projects.clone(),
+            selected_project_id: meta.selected_project_id.clone(),
+            tasks,
+            settings: meta.settings.clone(),
+        };
+        drop(meta);
+        let _ = store.save(&ws);
+    }
+}
+
+enum WorkflowError {
+    Cancelled(Option<WorktreeHandle>),
+    Failed(String),
+}
+
+fn map_runtime_err(err: RuntimeError, worktree: Option<&WorktreeHandle>) -> WorkflowError {
+    match err {
+        RuntimeError::Cancelled => WorkflowError::Cancelled(worktree.cloned()),
+        other => WorkflowError::Failed(other.to_string()),
+    }
+}
+
+fn run_check_command(cwd: &Path, command: &str) -> Result<CheckEvidence, std::io::Error> {
+    let start = Instant::now();
+    #[cfg(unix)]
+    let output = Command::new("sh")
+        .args(["-c", command])
+        .current_dir(cwd)
+        .output()?;
+    #[cfg(windows)]
+    let output = Command::new("cmd")
+        .args(["/C", command])
+        .current_dir(cwd)
+        .output()?;
+    let duration_ms = start.elapsed().as_millis() as u64;
+
+    Ok(CheckEvidence {
+        command: command.to_string(),
+        passed: output.status.success(),
+        exit_code: output.status.code().unwrap_or(-1),
+        duration_ms,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn format_check_detail(check: &CheckEvidence) -> String {
+    let mut parts = vec![format!(
+        "$ {}\nexit={} duration={}ms",
+        check.command, check.exit_code, check.duration_ms
+    )];
+    if !check.stdout.trim().is_empty() {
+        parts.push(format!("stdout:\n{}", check.stdout.trim()));
+    }
+    if !check.stderr.trim().is_empty() {
+        parts.push(format!("stderr:\n{}", check.stderr.trim()));
+    }
+    parts.join("\n\n")
+}
