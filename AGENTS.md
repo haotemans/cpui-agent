@@ -70,7 +70,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 - **Keep `tools/` neat and documented:** Place developer/release helper scripts under `tools/` (never loose in the repo root) and keep `tools/README.md` updated whenever adding, renaming, or removing scripts.
 - Work on feature branches (`feat/...`, `fix/...`, `docs/...`, `refactor/...`). Do not push directly to `main` unless explicitly requested.
-- Cloud Windows `.exe` builds run via `.github/workflows/build-windows.yml` (`windows-latest`, `x86_64-pc-windows-msvc`) and can be fetched locally via `tools/download-windows-exe.ps1` or `tools/download-windows-exe.sh`.
+- Cloud Windows `.exe` builds run via `.github/workflows/build-windows.yml` (`windows-latest`, `x86_64-pc-windows-msvc`) or Linux cross-compilation via `tools/build-windows-cross.sh` (`x86_64-pc-windows-gnu`, verified free of MinGW runtime DLLs), and can be fetched locally via `tools/download-windows-exe.ps1` or `tools/download-windows-exe.sh` (Actions artifact with automatic GitHub Release fallback).
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
 - Keep `README.md` (crate table, repository structure, CLI flags, Windows download instructions, roadmap checkboxes) and `AGENTS.md` in sync whenever crate boundaries, workflows, or invariants change.
 - For visible changes to `crates/cpui-agent-app`, `crates/cpui-agent-orchestrator`, or `README.md`, keep commits focused and avoid committing generated demo directories (`.cpui-agent-demo/`), downloaded binaries (`/dist/`), or build artifacts (`/target`).

@@ -71,21 +71,25 @@ cpui-agent/
 
 ## Cloud Windows `.exe` build & download
 
-Every push to `main`, `feat/**`, `release/**`, tags `v*`, and pull requests to `main` triggers the **`Build Windows EXE`** GitHub Actions workflow (`windows-latest`, `x86_64-pc-windows-msvc`), which runs tests, builds the stripped GUI release binary (`windows_subsystem = "windows"`), and uploads the `cpui-agent-windows-x64` artifact (`cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt`).
+Standalone Windows x64 GUI executables (`cpui-agent.exe`, `windows_subsystem = "windows"`, stripped release profile) can be downloaded from GitHub Releases or GitHub Actions (`windows-latest` via `.github/workflows/build-windows.yml`), or cross-compiled on Linux via `tools/build-windows-cross.sh`.
 
-- **Browser:** Open **Actions → Build Windows EXE → latest green run → Artifacts → `cpui-agent-windows-x64`**.
+- **Browser (Releases):** Open **Releases → latest `v*` release** and download `cpui-agent.exe` or `cpui-agent-windows-x64.zip` (plus `SHA256SUMS.txt`).
+- **Browser (Actions):** Open **Actions → Build Windows EXE → latest green run → Artifacts → `cpui-agent-windows-x64`**.
 - **PowerShell (Windows):**
   ```powershell
+  # Downloads latest Actions artifact on main, or auto-falls back to latest Release
   .\tools\download-windows-exe.ps1
-  # Or pull from a feature branch:
-  .\tools\download-windows-exe.ps1 -Branch feat/cpui-mvp
+  # Or download a specific release tag:
+  .\tools\download-windows-exe.ps1 -Release v0.1.0-mvp
   .\dist\windows\cpui-agent.exe --demo
   ```
 - **Bash (Linux / macOS / Git Bash):**
   ```bash
-  ./tools/download-windows-exe.sh --branch feat/cpui-mvp
+  ./tools/download-windows-exe.sh --release latest
+  # Or cross-compile on Linux with MinGW-w64:
+  ./tools/build-windows-cross.sh
   ```
-- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt`.
+- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt` when GitHub Actions runners are enabled.
 
 ## MVP milestone
 
