@@ -1,0 +1,69 @@
+# AGENTS.md
+
+Engineering guidelines and repository invariants for coding agents working on **CPUI Agent**.
+
+## 1. Purpose & Non-Negotiable Principles
+
+- **CPUI-first:** Build all desktop UI (workspace shell, session views, task timeline, diff review, approval UI) with **`cpui` (`0.4.3`)**, the Rust CPU-rendered immediate-mode UI framework. Never substitute Electron, WebView, Tauri, GPUI, iced, or egui.
+- **Human-in-the-loop merges:** Never auto-merge agent changes into a base branch. `approve_and_merge` and `reject_task` must remain explicit user-triggered actions, and merges into a dirty base repository must fail cleanly with `WorkspaceError::MainRepoDirty` (returning the task to `AwaitingApproval` so worktree edits are not lost).
+- **Isolated Git worktrees:** Give each task its own branch (`cpui-agent/<task_id>`) and external worktree (`<data_dir>/worktrees/<task_id>`) so the base repository working tree stays clean and parallel tasks never overwrite each other.
+- **Provider-agnostic runtime:** Keep the desktop UI decoupled from any single coding agent or model provider. Implement new runtimes behind `AgentAdapter` in `cpui-agent-runtime` using the Pi-compatible streaming `AgentEvent` protocol, and run them through `cpui-agent-orchestrator`.
+
+## 2. Workspace Layout & Dependency Boundaries
+
+| Crate | Path | Responsibility |
+| --- | --- | --- |
+| `cpui-agent-runtime` | `crates/cpui-agent-runtime` | `AgentAdapter` trait, `AgentRole` (`Worker` / `Reviewer`), streaming `AgentEvent` protocol, `CheckEvidence`, `ReviewOutcome`, `ExecutionControl` (pause/resume/cancel), and `ScriptedAdapter`. |
+| `cpui-agent-workspace` | `crates/cpui-agent-workspace` | `WorkspaceService` trait, `GitWorkspaceManager` (repo inspection, external worktree lifecycle, diff inspection, merge, discard), and `DemoRepoFixture` (`mini-pricing`). |
+| `cpui-agent-persistence` | `crates/cpui-agent-persistence` | Atomic local JSON store (`JsonFileStore` -> `workspace.json`), `PersistedWorkspace` schema (`SCHEMA_VERSION`), settings, and interruption recovery (`mark_inflight_tasks_interrupted`). |
+| `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Multi-session background `Orchestrator`, real check command execution, worker/reviewer retry loop, task lifecycle control, and persistence synchronization. |
+| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`), views (`sidebar`, `workspace`), and headless `cpui-test` UI integration tests. |
+
+**Strict layering rule:** `cpui-agent-runtime`, `cpui-agent-workspace`, `cpui-agent-persistence`, and `cpui-agent-orchestrator` MUST NOT depend on `cpui`, `cpui-test`, or any GUI/display crate. `cpui-agent-app` consumes orchestrator state via `mpsc` `OrchestratorEvent` messages (`TaskSnapshot(Box<TaskRecord>)` / `Toast`) and `Waker::wake()`.
+
+## 3. CPUI 0.4.3 UI & Architecture Conventions
+
+- **Keep dev optimization for dependencies:** Preserve `[profile.dev.package."*"] opt-level = 2` in root `Cargo.toml` so software rendering stays responsive in dev builds.
+- **Idempotent `App::ui`:** CPUI may run `App::ui` twice per frame when input or layout changes. Draining `mpsc::Receiver::try_recv()` is safe; never unconditionally increment counters or mutate unrelated state outside widget interaction branches (`.clicked()`, `.changed()`, etc.).
+- **No blocking work on the UI thread:** Run Git commands, verification checks, and agent turns on background threads and call `Waker::wake()` when emitting updates so idle windows draw nothing and consume no CPU.
+- **Prevent layout collapse:** Place `ui.resizable()` and `ui.scroll()` inside sized containers and chain `.fill()` (or explicit bounds) so panes and scroll views do not collapse to zero height/width.
+- **Borrowing & widget keys:**
+  - Read `let t = ui.theme();` before starting a widget builder chain that borrows `ui`.
+  - Use block bodies (`|ui| { ... }`) for closures that only declare widgets.
+  - Wrap dynamic or reorderable list rows (sessions, timeline entries, diff lines, check runs) in `ui.key(id, |ui| { ... })` so focus, scroll, and identity stay attached to the right item.
+- **Theming & styling:** Use theme tokens (`t.surface`, `t.muted`, `t.border`, `t.accent`, `t.success`, `t.warning`, `t.danger`) and `Color::mix(...)` instead of hardcoded light/dark colors so both Slate Light and Dark themes remain readable. Color icons with `.text_color(...)` (not `.color(...)`).
+- **Accessible & unambiguous names:** Keep interactive widget labels unique and descriptive on screen so assistive technology and `cpui_test::Harness::get(Role::..., name)` remain unambiguous (avoid duplicate button labels across toolbar and sidebar).
+
+## 4. Workspace, Runtime & Persistence Invariants
+
+- **Git identity & branch names:** Pass `-c user.name=CPUI Agent -c user.email=cpui-agent@local` on internal commit/merge commands so operations work in environments without global Git config. Never hardcode `main` when inspecting or merging user repositories; always read and use `RepoInfo::current_branch` / `WorktreeHandle::base_branch`.
+- **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
+- **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` between steps so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
+- **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Preserve `SCHEMA_VERSION` compatibility (or add explicit migration logic when changing fields) and keep `mark_inflight_tasks_interrupted` so active/paused tasks from a previous run reload safely as `interrupted`.
+
+## 5. Build, Test & Verification Requirements
+
+- **Toolchain & prerequisites:** Rust `1.89+` (`edition = "2024"`), `git`, `python3` (used by `mini-pricing` demo tests), and optionally `xvfb-run` for headless Linux launch checks.
+- **Required checks before finishing code changes:**
+  ```bash
+  cargo test --workspace
+  cargo clippy --workspace --all-targets
+  cargo build -p cpui-agent-app
+  ```
+  - All tests must pass with zero failures; Clippy must finish with zero warnings and zero errors.
+  - Headless UI integration tests in `crates/cpui-agent-app/tests/ui_mvp_flow.rs` must use `cpui_test::Harness`, `step_delay: Duration::ZERO`, and `tempfile::tempdir()` so tests stay fast, deterministic, and isolated from user data.
+  - Prefer verifying real end-to-end behavior (real Git worktrees, real check execution, and running checks against merged main repos).
+- **Desktop launch smoke test** (required when modifying `main.rs`, window options, theme setup, or top-level layout):
+  ```bash
+  timeout 3s xvfb-run -a ./target/debug/cpui-agent --data-dir /tmp/cpui-agent-smoke-test
+  rm -rf /tmp/cpui-agent-smoke-test
+  ```
+  Expect exit code `124` (window stayed running cleanly until `timeout` terminated it) with no panics or errors on stderr.
+- **Snapshot hygiene:** Keep `*.new.png` and `*.diff.png` snapshot artifacts untracked (already ignored in `.gitignore`).
+
+## 6. Git & Documentation Workflow
+
+- Work on feature branches (`feat/...`, `fix/...`, `docs/...`, `refactor/...`). Do not push directly to `main` unless explicitly requested.
+- Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
+- Keep `README.md` (crate table, CLI flags, quick-start commands, roadmap checkboxes) and `AGENTS.md` in sync whenever crate boundaries, workflows, or invariants change.
+- For visible changes to `crates/cpui-agent-app`, `crates/cpui-agent-orchestrator`, or `README.md`, keep commits focused and avoid committing generated demo directories (`.cpui-agent-demo/`) or build artifacts (`/target`).
