@@ -1,16 +1,36 @@
 use cpui::{IconName, Ui};
-use cpui_agent_orchestrator::TaskStatus;
+use cpui_agent_orchestrator::{TaskRecord, TaskStatus};
 
-use crate::app::{CpuiAgentApp, tinted};
+use crate::app::{CpuiAgentApp, SessionFilter, tinted};
 
 pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let has_project = app.selected_project().is_some();
 
     ui.column().fill().p(12).gap(12).bg(t.muted).children(|ui| {
-        // Project section
+        // Project section with optional multi-project switcher
         ui.column().w_fill().gap(6).children(|ui| {
             ui.text("PROJECT").text_sm().font_semibold().muted();
+
+            if app.projects.len() > 1 {
+                let project_opts: Vec<(String, String)> = app
+                    .projects
+                    .iter()
+                    .map(|p| (p.id.clone(), format!("{} ({})", p.name, p.base_branch)))
+                    .collect();
+                let mut selected_proj = app
+                    .selected_project_id
+                    .clone()
+                    .unwrap_or_else(|| project_opts[0].0.clone());
+                if ui
+                    .select(&mut selected_proj, &project_opts)
+                    .w_fill()
+                    .small()
+                    .changed()
+                {
+                    app.select_project(&selected_proj);
+                }
+            }
+
             ui.text_input(&mut app.repo_path_input)
                 .placeholder("/path/to/git/repo")
                 .w_fill()
@@ -36,35 +56,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
         ui.separator();
 
-        // New Task Composer
-        ui.column().w_fill().gap(6).children(|ui| {
-            ui.text("NEW TASK").text_sm().font_semibold().muted();
-            ui.text_input(&mut app.task_title_input)
-                .placeholder("Task title")
-                .w_fill()
-                .small();
-            ui.text_input(&mut app.check_command_input)
-                .placeholder("Check command")
-                .mono()
-                .w_fill()
-                .small();
-            let start_disabled = !has_project || app.task_title_input.trim().is_empty();
-            if ui
-                .button("Start Task")
-                .icon(IconName::Play)
-                .primary()
-                .small()
-                .w_fill()
-                .disabled(start_disabled)
-                .clicked()
-            {
-                let _ = app.start_task_from_composer();
-            }
-        });
-
-        ui.separator();
-
-        // Sessions list
+        // Sessions search and status filters
         ui.row()
             .w_fill()
             .items_center()
@@ -74,19 +66,46 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 ui.badge(format!("{}", app.tasks.len()));
             });
 
+        ui.text_input(&mut app.session_search)
+            .placeholder("Filter sessions...")
+            .icon(IconName::Search)
+            .clearable()
+            .w_fill()
+            .small();
+
+        let mut filter = app.session_filter;
+        ui.segmented(&mut filter).small().w_fill().children(|s| {
+            s.item(SessionFilter::All, "All");
+            s.item(SessionFilter::Active, "Active");
+            s.item(SessionFilter::Review, "Review");
+            s.item(SessionFilter::Done, "Done");
+        });
+        app.session_filter = filter;
+
         let selected_id = app.selected_task_id.clone();
-        let tasks_snapshot = app.tasks.clone();
+        let search_lower = app.session_search.trim().to_lowercase();
+        let tasks_snapshot: Vec<TaskRecord> = app
+            .tasks
+            .iter()
+            .rev()
+            .filter(|task| matches_filter(task, app.session_filter, &search_lower))
+            .cloned()
+            .collect();
         let mut clicked_id: Option<String> = None;
 
         ui.scroll().fill().gap(6).children(|ui| {
             if tasks_snapshot.is_empty() {
-                ui.text("No sessions yet. Start a task or run the demo MVP.")
-                    .text_sm()
-                    .muted();
+                ui.text(if app.tasks.is_empty() {
+                    "No sessions yet. Start a task or launch the demo fleet."
+                } else {
+                    "No sessions match the current filter."
+                })
+                .text_sm()
+                .muted();
                 return;
             }
 
-            for task in tasks_snapshot.iter().rev() {
+            for task in &tasks_snapshot {
                 let is_selected = selected_id.as_deref() == Some(task.id.as_str());
                 let bg = if is_selected {
                     tinted(t.surface, t.accent, 0.10)
@@ -129,15 +148,20 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             .w_fill()
                             .items_center()
                             .justify_between()
-                            .gap(6)
+                            .gap(4)
                             .children(|ui| {
                                 ui.text(branch_label).text_sm().mono().muted().truncate();
-                                if task.attempt > 0 {
-                                    ui.badge(format!(
-                                        "Attempt {}/{}",
-                                        task.attempt, task.max_attempts
-                                    ));
-                                }
+                                ui.row().gap(4).items_center().children(|ui| {
+                                    if let Some(dep) = &task.depends_on {
+                                        ui.badge(format!("after {dep}"));
+                                    }
+                                    if task.attempt > 0 {
+                                        ui.badge(format!(
+                                            "#{}/{}",
+                                            task.attempt, task.max_attempts
+                                        ));
+                                    }
+                                });
                             });
                     });
                     if resp.clicked() {
@@ -148,15 +172,39 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         });
 
         if let Some(id) = clicked_id {
-            app.selected_task_id = Some(id);
+            app.select_task(id);
         }
     });
+}
+
+fn matches_filter(task: &TaskRecord, filter: SessionFilter, search_lower: &str) -> bool {
+    let status_ok = match filter {
+        SessionFilter::All => true,
+        SessionFilter::Active => task.status.is_active(),
+        SessionFilter::Review => task.status == TaskStatus::AwaitingApproval,
+        SessionFilter::Done => task.status.is_terminal(),
+    };
+    if !status_ok {
+        return false;
+    }
+    if search_lower.is_empty() {
+        return true;
+    }
+    task.id.to_lowercase().contains(search_lower)
+        || task.title.to_lowercase().contains(search_lower)
+        || task
+            .worktree
+            .as_ref()
+            .is_some_and(|w| w.branch_name.to_lowercase().contains(search_lower))
 }
 
 pub fn render_status_badge(ui: &mut Ui<'_>, status: &TaskStatus) {
     match status {
         TaskStatus::Queued | TaskStatus::CreatingWorktree => {
             ui.badge(status.label()).primary();
+        }
+        TaskStatus::WaitingForDependency { .. } => {
+            ui.badge(status.label());
         }
         TaskStatus::WorkerRunning { .. }
         | TaskStatus::ChecksRunning { .. }

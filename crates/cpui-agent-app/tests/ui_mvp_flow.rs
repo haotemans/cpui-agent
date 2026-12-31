@@ -209,3 +209,158 @@ fn ui_parallel_sessions_selection() {
     harness.click(Role::Label, "task-002");
     assert_eq!(harness.app.selected_task_id.as_deref(), Some("task-002"));
 }
+
+#[test]
+fn ui_fleet_board_parallel_and_dependency_pipeline() {
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::Button, "Launch Demo Fleet");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(15),
+        "task-001 and task-002 awaiting approval while task-003 waits",
+        |h| {
+            let t1 = h.app.tasks.iter().find(|t| t.id == "task-001");
+            let t2 = h.app.tasks.iter().find(|t| t.id == "task-002");
+            let t3 = h.app.tasks.iter().find(|t| t.id == "task-003");
+            t1.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
+                && t2.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
+                && t3.is_some_and(|t| {
+                    matches!(
+                        t.status,
+                        TaskStatus::WaitingForDependency { ref dependency_id } if dependency_id == "task-001"
+                    )
+                })
+        },
+    );
+
+    // Approve upstream task-001 directly from the Fleet Board.
+    harness.click(Role::Button, "Approve task-001");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(15),
+        "task-001 merged and dependent task-003 reaches awaiting approval",
+        |h| {
+            let t1 = h.app.tasks.iter().find(|t| t.id == "task-001");
+            let t3 = h.app.tasks.iter().find(|t| t.id == "task-003");
+            t1.is_some_and(|t| matches!(t.status, TaskStatus::Merged { .. }))
+                && t3.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
+        },
+    );
+
+    // Approve task-002 and task-003.
+    harness.click(Role::Button, "Approve task-002");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "task-002 merged",
+        |h| {
+            h.app
+                .tasks
+                .iter()
+                .find(|t| t.id == "task-002")
+                .is_some_and(|t| matches!(t.status, TaskStatus::Merged { .. }))
+        },
+    );
+    harness.click(Role::Button, "Approve task-003");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "all three tasks merged",
+        |h| {
+            h.app
+                .tasks
+                .iter()
+                .all(|t| matches!(t.status, TaskStatus::Merged { .. }))
+        },
+    );
+
+    // Verify all 3 test suites pass together on the merged main repo.
+    let demo_repo = tmp.path().join("demo-repo");
+    let out = Command::new(cpui_agent_workspace::PYTHON_BIN)
+        .args([
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            ".",
+            "-p",
+            "test_*.py",
+            "-v",
+        ])
+        .current_dir(&demo_repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "merged demo fleet tests failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("test_apply_discount_respects_cap"));
+    assert!(stderr.contains("test_format_receipt_basic"));
+    assert!(stderr.contains("test_report_confirms_merged_cap_and_guard"));
+}
+
+#[test]
+fn ui_human_request_repair_steering_and_diff_filter() {
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::Button, "Run Demo MVP");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(12),
+        "awaiting approval before steering",
+        |h| h.find(Role::Button, "Request Repair").is_some(),
+    );
+
+    harness.app.repair_instruction_input = "Add extra assertion for human audit".to_string();
+    harness.frame();
+    harness.click(Role::Button, "Request Repair");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(12),
+        "attempt 3 completed back to awaiting approval",
+        |h| {
+            h.app
+                .selected_task()
+                .is_some_and(|t| t.attempt == 3 && t.status == TaskStatus::AwaitingApproval)
+        },
+    );
+
+    let task = harness.app.selected_task().unwrap();
+    assert!(
+        task.timeline
+            .iter()
+            .any(|e| e.title.contains("Human requested targeted repair"))
+    );
+
+    // Filter Diff Review to a single file.
+    harness.click(Role::Tab, "Diff Review");
+    let pricing_btn_name = harness
+        .all(Role::Button)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_string))
+        .find(|n| n.contains("pricing.py") && !n.contains("test_pricing.py"))
+        .expect("pricing.py diff filter button");
+    harness.click(Role::Button, &pricing_btn_name);
+    assert_eq!(
+        harness.app.selected_diff_file.as_deref(),
+        Some("pricing.py")
+    );
+    let labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l.contains("def split_total")));
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l.contains("test_human_followup_attempt_3"))
+    );
+}

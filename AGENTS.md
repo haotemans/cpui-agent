@@ -13,11 +13,11 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 | Crate | Path | Responsibility |
 | --- | --- | --- |
-| `cpui-agent-runtime` | `crates/cpui-agent-runtime` | `AgentAdapter` trait, `AgentRole` (`Worker` / `Reviewer`), streaming `AgentEvent` protocol, `CheckEvidence`, `ReviewOutcome`, `ExecutionControl` (pause/resume/cancel), and `ScriptedAdapter`. |
+| `cpui-agent-runtime` | `crates/cpui-agent-runtime` | `AgentAdapter` trait, `AgentRole` (`Worker` / `Reviewer`), streaming `AgentEvent` protocol, `AdapterRegistry` / `AdapterInfo`, `CheckEvidence`, `ReviewOutcome`, `ExecutionControl` (pause/resume/cancel), `ScriptedAdapter` (`FailThenRepair` / `DirectPass`), and subprocess `ProcessJsonlAdapter`. |
 | `cpui-agent-workspace` | `crates/cpui-agent-workspace` | `WorkspaceService` trait, `GitWorkspaceManager` (repo inspection, external worktree lifecycle, diff inspection, merge, discard), and `DemoRepoFixture` (`mini-pricing`). |
-| `cpui-agent-persistence` | `crates/cpui-agent-persistence` | Atomic local JSON store (`JsonFileStore` -> `workspace.json`), `PersistedWorkspace` schema (`SCHEMA_VERSION`), settings, and interruption recovery (`mark_inflight_tasks_interrupted`). |
-| `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Multi-session background `Orchestrator`, real check command execution, worker/reviewer retry loop, task lifecycle control, and persistence synchronization. |
-| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`), views (`sidebar`, `workspace`), and headless `cpui-test` UI integration tests. |
+| `cpui-agent-persistence` | `crates/cpui-agent-persistence` | Atomic local JSON store (`JsonFileStore` -> `workspace.json`), backward-compatible `PersistedWorkspace` schema (`SCHEMA_VERSION`, `#[serde(default)]` for new fields), settings (`max_concurrency`), and interruption recovery (`mark_inflight_tasks_interrupted`). |
+| `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Multi-session background `Orchestrator` with concurrency slot scheduler (`SlotGuard`), DAG `depends_on` waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, human `request_repair` steering, `resume_interrupted_task`, real check execution, and persistence sync. |
+| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`), views (`board`, `sidebar`, `workspace`), and headless `cpui-test` UI integration tests. |
 
 **Strict layering rule:** `cpui-agent-runtime`, `cpui-agent-workspace`, `cpui-agent-persistence`, and `cpui-agent-orchestrator` MUST NOT depend on `cpui`, `cpui-test`, or any GUI/display crate. `cpui-agent-app` consumes orchestrator state via `mpsc` `OrchestratorEvent` messages (`TaskSnapshot(Box<TaskRecord>)` / `Toast`) and `Waker::wake()`.
 
@@ -25,26 +25,27 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 - **Keep dev and release profiles clean:** Preserve `[profile.dev.package."*"] opt-level = 2` in root `Cargo.toml` so software rendering stays responsive in dev builds, and keep `[profile.release]` (`opt-level = 2`, `lto = "thin"`, `codegen-units = 1`, `strip = true`) for compact desktop binaries.
 - **Idempotent `App::ui`:** CPUI may run `App::ui` twice per frame when input or layout changes. Draining `mpsc::Receiver::try_recv()` is safe; never unconditionally increment counters or mutate unrelated state outside widget interaction branches (`.clicked()`, `.changed()`, etc.).
-- **No blocking work on the UI thread:** Run Git commands, verification checks, and agent turns on background threads and call `Waker::wake()` when emitting updates so idle windows draw nothing and consume no CPU.
+- **No blocking work on the UI thread:** Run Git commands, verification checks, and agent turns on background threads and call `Waker::wake()` when emitting updates so idle windows draw nothing and consume no CPU. Never render `ui.spinner()` for idle tasks.
 - **Prevent layout collapse:** Place `ui.resizable()` and `ui.scroll()` inside sized containers and chain `.fill()` (or explicit bounds) so panes and scroll views do not collapse to zero height/width.
 - **Borrowing & widget keys:**
   - Read `let t = ui.theme();` before starting a widget builder chain that borrows `ui`.
   - Use block bodies (`|ui| { ... }`) for closures that only declare widgets.
-  - Wrap dynamic or reorderable list rows (sessions, timeline entries, diff lines, check runs) in `ui.key(id, |ui| { ... })` so focus, scroll, and identity stay attached to the right item.
+  - Wrap dynamic or reorderable list rows (sessions, timeline entries, diff lines, check runs, Kanban cards) in `ui.key(id, |ui| { ... })` so focus, scroll, and identity stay attached to the right item.
 - **Theming & styling:** Use theme tokens (`t.surface`, `t.muted`, `t.border`, `t.accent`, `t.success`, `t.warning`, `t.danger`) and `Color::mix(...)` instead of hardcoded light/dark colors so both Slate Light and Dark themes remain readable. Color icons with `.text_color(...)` (not `.color(...)`).
-- **Accessible & unambiguous names:** Keep interactive widget labels unique and descriptive on screen so assistive technology and `cpui_test::Harness::get(Role::..., name)` remain unambiguous (avoid duplicate button labels across toolbar and sidebar).
+- **Accessible & unambiguous names:** Keep interactive widget labels unique and descriptive on screen so assistive technology and `cpui_test::Harness::get(Role::..., name)` remain unambiguous (include task IDs in per-card Fleet Board actions such as `Inspect task-001`, `Approve task-001`, `Resume task-001`, and avoid duplicate button labels across toolbar, board, and sidebar).
 
 ## 4. Workspace, Runtime & Persistence Invariants
 
+- **Lock ordering & scheduler safety:** Never hold `Orchestrator`'s `tasks` mutex while waiting on `Condvar`s (`scheduler` / `dep_notify`) or calling `workspace` / `adapter` methods. Always release concurrency slots via RAII (`SlotGuard`) so errors and cancellations never leak slots.
 - **Git identity & branch names:** Pass `-c user.name=CPUI Agent -c user.email=cpui-agent@local` on internal commit/merge commands so operations work in environments without global Git config. Never hardcode `main` when inspecting or merging user repositories; always read and use `RepoInfo::current_branch` / `WorktreeHandle::base_branch`.
 - **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
 - **Windows desktop & subprocess hygiene:**
   - Keep `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` at the top of `crates/cpui-agent-app/src/main.rs` so release `.exe` builds launch without a console window.
-  - Set `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows background subprocesses (`run_git`, `run_check_command`) so spawning Git or checks never flashes console windows.
+  - Set `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows background subprocesses (`run_git`, `run_check_command`, `ProcessJsonlAdapter`) so spawning Git, checks, or CLI agents never flashes console windows.
   - Use `cpui_agent_workspace::PYTHON_BIN` / `default_demo_check_command()` (`python` on Windows, `python3` on Unix) instead of hardcoding `python3`.
   - Keep `JsonFileStore::default_data_dir()` using `%LOCALAPPDATA%\cpui-agent` (with `%APPDATA%` / `%USERPROFILE%` fallbacks) on Windows and XDG/`$HOME/.local/share/cpui-agent` on Unix.
-- **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` between steps so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
-- **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Preserve `SCHEMA_VERSION` compatibility (or add explicit migration logic when changing fields) and keep `mark_inflight_tasks_interrupted` so active/paused tasks from a previous run reload safely as `interrupted`.
+- **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` (or terminate child processes on cancel in `ProcessJsonlAdapter`) so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
+- **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
 
 ## 5. Build, Test & Verification Requirements
 

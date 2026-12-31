@@ -5,16 +5,40 @@ use std::time::Duration;
 
 use cpui::{App, Appearance, Color, IconName, Ui};
 use cpui_agent_orchestrator::{
-    NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy, TaskRecord,
-    TaskStatus,
+    FleetSummary, NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy,
+    TaskRecord,
 };
 use cpui_agent_persistence::{JsonFileStore, PersistedProject, WorkspaceSettings};
-use cpui_agent_runtime::ScriptedAdapter;
+use cpui_agent_runtime::{AdapterInfo, AdapterRegistry};
 use cpui_agent_workspace::{
     DemoRepoFixture, GitWorkspaceManager, WorkspaceService, default_demo_check_command,
 };
 
 use crate::views;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    FleetBoard,
+    SessionDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFilter {
+    All,
+    Active,
+    Review,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineFilter {
+    All,
+    Worker,
+    Tools,
+    Checks,
+    Reviewer,
+    Approval,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
@@ -35,6 +59,13 @@ pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
     (Appearance::System, "System"),
     (Appearance::Light, "Light"),
     (Appearance::Dark, "Dark"),
+];
+
+pub const CONCURRENCY_OPTIONS: [(usize, &str); 4] = [
+    (1, "1 worker"),
+    (2, "2 workers"),
+    (3, "3 workers"),
+    (4, "4 workers"),
 ];
 
 #[derive(Debug, Clone)]
@@ -71,6 +102,19 @@ pub struct CpuiAgentApp {
     pub tasks: Vec<TaskRecord>,
     pub selected_task_id: Option<String>,
 
+    pub view_mode: ViewMode,
+    pub session_filter: SessionFilter,
+    pub session_search: String,
+    pub timeline_filter: TimelineFilter,
+    pub selected_diff_file: Option<String>,
+
+    pub adapter_infos: Vec<AdapterInfo>,
+    pub selected_worker_adapter: String,
+    pub selected_reviewer_adapter: String,
+    pub selected_dependency_task: Option<String>,
+    pub max_concurrency: usize,
+    pub repair_instruction_input: String,
+
     pub repo_path_input: String,
     pub task_title_input: String,
     pub task_prompt_input: String,
@@ -98,6 +142,7 @@ impl CpuiAgentApp {
             _ => Appearance::System,
         };
         let sidebar_width = loaded.settings.sidebar_width.clamp(260.0, 420.0);
+        let max_concurrency = loaded.settings.max_concurrency.clamp(1, 8);
         let step_delay_ms = config.step_delay.as_millis() as u64;
 
         let projects = loaded.projects.clone();
@@ -110,14 +155,20 @@ impl CpuiAgentApp {
             .unwrap_or_else(|| (String::new(), default_demo_check_command()));
 
         let workspace_mgr = Arc::new(GitWorkspaceManager::new());
-        let adapter = Arc::new(ScriptedAdapter::new(config.step_delay));
+        let adapters = AdapterRegistry::default_mvp(config.step_delay);
+        let adapter_infos = adapters.list_infos();
+        let default_adapter_id = adapter_infos
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_else(|| "scripted-mvp".to_string());
         let (event_tx, event_rx) = mpsc::channel();
 
         let orchestrator = Orchestrator::with_initial_workspace(
             OrchestratorConfig {
                 worktrees_root,
                 retry_policy: RetryPolicy::default(),
-                adapter,
+                adapters,
+                max_concurrency,
                 workspace: workspace_mgr.clone(),
                 store: Some(store),
             },
@@ -138,6 +189,17 @@ impl CpuiAgentApp {
             selected_project_id,
             tasks,
             selected_task_id,
+            view_mode: ViewMode::FleetBoard,
+            session_filter: SessionFilter::All,
+            session_search: String::new(),
+            timeline_filter: TimelineFilter::All,
+            selected_diff_file: None,
+            adapter_infos,
+            selected_worker_adapter: default_adapter_id.clone(),
+            selected_reviewer_adapter: default_adapter_id,
+            selected_dependency_task: None,
+            max_concurrency,
+            repair_instruction_input: String::new(),
             repo_path_input,
             task_title_input: "Add discount cap and safe split_total validation".to_string(),
             task_prompt_input: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
@@ -165,6 +227,23 @@ impl CpuiAgentApp {
     pub fn selected_task(&self) -> Option<&TaskRecord> {
         let id = self.selected_task_id.as_ref()?;
         self.tasks.iter().find(|t| &t.id == id)
+    }
+
+    pub fn select_project(&mut self, project_id: &str) {
+        if let Some(proj) = self.projects.iter().find(|p| p.id == project_id).cloned() {
+            self.selected_project_id = Some(proj.id);
+            self.repo_path_input = proj.path;
+            self.check_command_input = proj.default_check_command;
+            self.inline_error = None;
+            self.sync_meta();
+        }
+    }
+
+    pub fn select_task(&mut self, task_id: String) {
+        self.selected_task_id = Some(task_id);
+        self.selected_diff_file = None;
+        self.timeline_filter = TimelineFilter::All;
+        self.view_mode = ViewMode::SessionDetail;
     }
 
     pub fn init_demo_repo(&mut self) -> Result<PersistedProject, String> {
@@ -280,6 +359,9 @@ impl CpuiAgentApp {
                 title,
                 prompt,
                 check_command,
+                worker_adapter_id: Some(self.selected_worker_adapter.clone()),
+                reviewer_adapter_id: Some(self.selected_reviewer_adapter.clone()),
+                depends_on: self.selected_dependency_task.clone(),
             })
             .map_err(|e| {
                 let msg = e.to_string();
@@ -289,13 +371,108 @@ impl CpuiAgentApp {
 
         self.selected_task_id = Some(task_id.clone());
         self.active_tab = DetailTab::Timeline;
+        self.selected_diff_file = None;
         self.inline_error = None;
         Ok(task_id)
     }
 
     pub fn run_demo_mvp(&mut self) -> Result<String, String> {
+        self.selected_worker_adapter = "scripted-mvp".to_string();
+        self.selected_reviewer_adapter = "scripted-mvp".to_string();
+        self.selected_dependency_task = None;
         self.init_demo_repo()?;
-        self.start_task_from_composer()
+        let task_id = self.start_task_from_composer()?;
+        self.view_mode = ViewMode::SessionDetail;
+        Ok(task_id)
+    }
+
+    pub fn launch_demo_fleet(&mut self) -> Result<Vec<String>, String> {
+        let project = if let Some(proj) = self.projects.iter().find(|p| p.is_demo).cloned() {
+            self.select_project(&proj.id);
+            proj
+        } else {
+            self.init_demo_repo()?
+        };
+
+        let base_repo = PathBuf::from(&project.path);
+        let check_cmd = project.default_check_command.clone();
+
+        let id1 = self
+            .orchestrator
+            .start_task(NewTaskRequest {
+                project_id: project.id.clone(),
+                repo_path: base_repo.clone(),
+                base_branch: project.base_branch.clone(),
+                title: "Add discount cap and safe split_total validation".to_string(),
+                prompt: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
+                check_command: check_cmd.clone(),
+                worker_adapter_id: Some("scripted-mvp".to_string()),
+                reviewer_adapter_id: Some("scripted-mvp".to_string()),
+                depends_on: None,
+            })
+            .map_err(|e| e.to_string())?;
+
+        let id2 = self
+            .orchestrator
+            .start_task(NewTaskRequest {
+                project_id: project.id.clone(),
+                repo_path: base_repo.clone(),
+                base_branch: project.base_branch.clone(),
+                title: "Add receipt formatter module and tests".to_string(),
+                prompt:
+                    "Create receipt.py formatting totals and split shares with unittest coverage."
+                        .to_string(),
+                check_command: check_cmd.clone(),
+                worker_adapter_id: Some("scripted-fast".to_string()),
+                reviewer_adapter_id: Some("scripted-mvp".to_string()),
+                depends_on: None,
+            })
+            .map_err(|e| e.to_string())?;
+
+        let id3 = self
+            .orchestrator
+            .start_task(NewTaskRequest {
+                project_id: project.id,
+                repo_path: base_repo,
+                base_branch: project.base_branch,
+                title: "Add cap & guard report integration tests".to_string(),
+                prompt: format!(
+                    "After {id1} merges, verify discount cap and split_total guard via report.py."
+                ),
+                check_command: check_cmd,
+                worker_adapter_id: Some("scripted-fast".to_string()),
+                reviewer_adapter_id: Some("scripted-mvp".to_string()),
+                depends_on: Some(id1.clone()),
+            })
+            .map_err(|e| e.to_string())?;
+
+        self.selected_task_id = Some(id1.clone());
+        self.view_mode = ViewMode::FleetBoard;
+        self.inline_error = None;
+        self.pending_toasts.push(PendingToast {
+            message: format!("Launched demo fleet: {id1}, {id2}, {id3} (waiting on {id1})"),
+            is_error: false,
+        });
+        Ok(vec![id1, id2, id3])
+    }
+
+    pub fn submit_human_repair(&mut self, task_id: &str) {
+        let instructions = self.repair_instruction_input.trim().to_string();
+        if instructions.is_empty() {
+            return;
+        }
+        match self.orchestrator.request_repair(task_id, instructions) {
+            Ok(()) => {
+                self.repair_instruction_input.clear();
+                self.active_tab = DetailTab::Timeline;
+            }
+            Err(err) => {
+                self.pending_toasts.push(PendingToast {
+                    message: err.to_string(),
+                    is_error: true,
+                });
+            }
+        }
     }
 
     pub fn sync_meta(&self) {
@@ -308,6 +485,7 @@ impl CpuiAgentApp {
             appearance: appearance_str.to_string(),
             sidebar_width: self.sidebar_width,
             step_delay_ms: self.step_delay_ms,
+            max_concurrency: self.max_concurrency,
         };
         self.orchestrator.sync_workspace_meta(
             self.projects.clone(),
@@ -345,16 +523,7 @@ impl CpuiAgentApp {
 
     fn render_top_bar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        let active_count = self
-            .tasks
-            .iter()
-            .filter(|task| task.status.is_active())
-            .count();
-        let approval_count = self
-            .tasks
-            .iter()
-            .filter(|task| task.status == TaskStatus::AwaitingApproval)
-            .count();
+        let summary = FleetSummary::from_tasks(&self.tasks);
         let project_label = self
             .selected_project()
             .map(|p| format!("{} ({})", p.name, p.base_branch));
@@ -374,13 +543,26 @@ impl CpuiAgentApp {
                     ui.badge(label).icon(IconName::GitBranch);
                 }
 
+                let mut mode = self.view_mode;
+                ui.segmented(&mut mode).small().children(|s| {
+                    s.item(ViewMode::FleetBoard, "Fleet Board")
+                        .icon(IconName::Layers);
+                    s.item(ViewMode::SessionDetail, "Session Detail")
+                        .icon(IconName::Terminal);
+                });
+                self.view_mode = mode;
+
                 ui.spacer();
 
-                if active_count > 0 {
-                    ui.badge(format!("{active_count} active")).primary();
+                if summary.running > 0 {
+                    ui.badge(format!("{} running", summary.running)).primary();
                 }
-                if approval_count > 0 {
-                    ui.badge(format!("{approval_count} awaiting review"))
+                let queued_total = summary.queued + summary.waiting;
+                if queued_total > 0 {
+                    ui.badge(format!("{queued_total} queued"));
+                }
+                if summary.awaiting_approval > 0 {
+                    ui.badge(format!("{} awaiting review", summary.awaiting_approval))
                         .warning();
                 }
 
@@ -423,8 +605,9 @@ impl App for CpuiAgentApp {
                     .first(|ui| {
                         views::sidebar::render_sidebar(self, ui);
                     })
-                    .second(|ui| {
-                        views::workspace::render_workspace(self, ui);
+                    .second(|ui| match self.view_mode {
+                        ViewMode::FleetBoard => views::board::render_board(self, ui),
+                        ViewMode::SessionDetail => views::workspace::render_workspace(self, ui),
                     });
             });
             self.sidebar_width = sidebar_w;

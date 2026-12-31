@@ -63,6 +63,12 @@ pub struct PersistedTask {
     pub prompt: String,
     pub check_command: String,
     pub adapter_id: String,
+    #[serde(default)]
+    pub worker_adapter_id: String,
+    #[serde(default)]
+    pub reviewer_adapter_id: String,
+    #[serde(default)]
+    pub depends_on: Option<String>,
     pub status: String,
     pub status_detail: Option<String>,
     pub attempt: u32,
@@ -84,11 +90,17 @@ pub struct PersistedTask {
     pub updated_at_ms: u64,
 }
 
+fn default_max_concurrency() -> usize {
+    2
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
     pub appearance: String,
     pub sidebar_width: f32,
     pub step_delay_ms: u64,
+    #[serde(default = "default_max_concurrency")]
+    pub max_concurrency: usize,
 }
 
 impl Default for WorkspaceSettings {
@@ -97,6 +109,7 @@ impl Default for WorkspaceSettings {
             appearance: "system".to_string(),
             sidebar_width: 300.0,
             step_delay_ms: 200,
+            max_concurrency: default_max_concurrency(),
         }
     }
 }
@@ -195,6 +208,7 @@ pub fn mark_inflight_tasks_interrupted(workspace: &mut PersistedWorkspace) {
         let is_inflight = matches!(
             task.status.as_str(),
             "queued"
+                | "waiting_for_dependency"
                 | "creating_worktree"
                 | "worker_running"
                 | "checks_running"
@@ -214,7 +228,7 @@ pub fn mark_inflight_tasks_interrupted(workspace: &mut PersistedWorkspace) {
                 kind: "system".to_string(),
                 title: "Session interrupted".to_string(),
                 detail: format!(
-                    "Previous session ended while task was in stage `{previous}`. You can inspect or discard its worktree."
+                    "Previous session ended while task was in stage `{previous}`. You can inspect, resume, or discard its worktree."
                 ),
                 passed: None,
             });
@@ -236,6 +250,9 @@ mod tests {
             prompt: "Do work".to_string(),
             check_command: "python3 -m unittest".to_string(),
             adapter_id: "scripted-mvp".to_string(),
+            worker_adapter_id: "scripted-mvp".to_string(),
+            reviewer_adapter_id: "scripted-fast".to_string(),
+            depends_on: Some("task-000".to_string()),
             status: status.to_string(),
             status_detail: None,
             attempt: 1,
@@ -300,6 +317,7 @@ mod tests {
                 appearance: "dark".to_string(),
                 sidebar_width: 320.0,
                 step_delay_ms: 150,
+                max_concurrency: 3,
             },
         };
 
@@ -316,6 +334,7 @@ mod tests {
         let ws = PersistedWorkspace {
             tasks: vec![
                 sample_task("task-run", "worker_running"),
+                sample_task("task-wait", "waiting_for_dependency"),
                 sample_task("task-done", "awaiting_approval"),
             ],
             ..PersistedWorkspace::default()
@@ -329,7 +348,66 @@ mod tests {
         assert_eq!(run_task.timeline.len(), 2);
         assert!(run_task.timeline[1].title.contains("interrupted"));
 
+        let wait_task = loaded.tasks.iter().find(|t| t.id == "task-wait").unwrap();
+        assert_eq!(wait_task.status, "interrupted");
+        assert_eq!(
+            wait_task.status_detail.as_deref(),
+            Some("waiting_for_dependency")
+        );
+
         let done_task = loaded.tasks.iter().find(|t| t.id == "task-done").unwrap();
         assert_eq!(done_task.status, "awaiting_approval");
+    }
+
+    #[test]
+    fn loads_legacy_v1_json_without_new_optional_fields() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("workspace.json");
+        let legacy_json = r#"{
+  "schema_version": 1,
+  "projects": [],
+  "selected_project_id": null,
+  "tasks": [
+    {
+      "id": "task-001",
+      "project_id": "proj-1",
+      "title": "Legacy Task",
+      "prompt": "Old schema",
+      "check_command": "python3 -m unittest",
+      "adapter_id": "scripted-mvp",
+      "status": "awaiting_approval",
+      "status_detail": null,
+      "attempt": 2,
+      "max_attempts": 3,
+      "branch_name": "cpui-agent/task-001",
+      "worktree_path": "/tmp/wt/task-001",
+      "repo_path": "/tmp/repo",
+      "base_branch": "main",
+      "base_commit": "abc123",
+      "merge_commit": null,
+      "timeline": [],
+      "check_runs": [],
+      "diff_files": [],
+      "total_additions": 0,
+      "total_deletions": 0,
+      "unified_diff": "",
+      "review_summary": null,
+      "created_at_ms": 1000,
+      "updated_at_ms": 1200
+    }
+  ],
+  "settings": {
+    "appearance": "system",
+    "sidebar_width": 300.0,
+    "step_delay_ms": 200
+  }
+}"#;
+        fs::write(&path, legacy_json).unwrap();
+        let loaded = JsonFileStore::new(path).load().unwrap();
+        assert_eq!(loaded.settings.max_concurrency, 2);
+        assert_eq!(loaded.tasks.len(), 1);
+        assert_eq!(loaded.tasks[0].depends_on, None);
+        assert_eq!(loaded.tasks[0].worker_adapter_id, "");
+        assert_eq!(loaded.tasks[0].reviewer_adapter_id, "");
     }
 }

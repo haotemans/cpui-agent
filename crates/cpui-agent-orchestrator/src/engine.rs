@@ -2,16 +2,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cpui_agent_persistence::{
     JsonFileStore, PersistedProject, PersistedWorkspace, SCHEMA_VERSION, WorkspaceSettings,
 };
 use cpui_agent_runtime::{
-    AgentAdapter, AgentEvent, AgentRole, AgentTurnRequest, CheckEvidence, ExecutionControl,
-    ReviewOutcome, RuntimeError,
+    AdapterInfo, AdapterRegistry, AgentEvent, AgentRole, AgentTurnRequest, CheckEvidence,
+    ExecutionControl, ReviewOutcome, RuntimeError,
 };
 use cpui_agent_workspace::{WorkspaceService, WorktreeHandle};
 use thiserror::Error;
@@ -30,6 +30,8 @@ pub enum OrchestratorError {
         status: &'static str,
         action: &'static str,
     },
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error("missing worktree for task: {0}")]
     MissingWorktree(String),
     #[error("workspace error: {0}")]
@@ -39,7 +41,8 @@ pub enum OrchestratorError {
 pub struct OrchestratorConfig {
     pub worktrees_root: PathBuf,
     pub retry_policy: RetryPolicy,
-    pub adapter: Arc<dyn AgentAdapter>,
+    pub adapters: AdapterRegistry,
+    pub max_concurrency: usize,
     pub workspace: Arc<dyn WorkspaceService>,
     pub store: Option<Arc<JsonFileStore>>,
 }
@@ -49,6 +52,24 @@ struct WorkspaceMeta {
     projects: Vec<PersistedProject>,
     selected_project_id: Option<String>,
     settings: WorkspaceSettings,
+}
+
+struct SchedulerState {
+    running: usize,
+    limit: usize,
+}
+
+struct SlotGuard {
+    scheduler: Arc<(Mutex<SchedulerState>, Condvar)>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.scheduler;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.running = state.running.saturating_sub(1);
+        cvar.notify_all();
+    }
 }
 
 type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -62,6 +83,8 @@ struct Inner {
     event_tx: Mutex<Sender<OrchestratorEvent>>,
     wake: Mutex<Option<WakeFn>>,
     meta: Mutex<WorkspaceMeta>,
+    scheduler: Arc<(Mutex<SchedulerState>, Condvar)>,
+    dep_notify: Arc<(Mutex<u64>, Condvar)>,
 }
 
 #[derive(Clone)]
@@ -83,11 +106,14 @@ impl Orchestrator {
         let mut order = Vec::new();
         let mut max_seq = 0u64;
         let mut meta = WorkspaceMeta::default();
+        let mut limit = config.max_concurrency.clamp(1, 8);
 
         if let Some(ws) = initial {
+            limit = ws.settings.max_concurrency.clamp(1, 8);
             meta.projects = ws.projects;
             meta.selected_project_id = ws.selected_project_id;
             meta.settings = ws.settings;
+            meta.settings.max_concurrency = limit;
             for pt in ws.tasks {
                 if let Some(num) = pt
                     .id
@@ -100,6 +126,8 @@ impl Orchestrator {
                 order.push(record.id.clone());
                 tasks_map.insert(record.id.clone(), record);
             }
+        } else {
+            meta.settings.max_concurrency = limit;
         }
 
         Self {
@@ -112,6 +140,11 @@ impl Orchestrator {
                 event_tx: Mutex::new(event_tx),
                 wake: Mutex::new(None),
                 meta: Mutex::new(meta),
+                scheduler: Arc::new((
+                    Mutex::new(SchedulerState { running: 0, limit }),
+                    Condvar::new(),
+                )),
+                dep_notify: Arc::new((Mutex::new(0), Condvar::new())),
             }),
         }
     }
@@ -121,12 +154,44 @@ impl Orchestrator {
         *guard = Some(wake);
     }
 
+    pub fn adapter_infos(&self) -> Vec<AdapterInfo> {
+        self.inner.config.adapters.list_infos()
+    }
+
+    pub fn max_concurrency(&self) -> usize {
+        let (lock, _) = &*self.inner.scheduler;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).limit
+    }
+
+    pub fn set_max_concurrency(&self, limit: usize) {
+        let clamped = limit.clamp(1, 8);
+        {
+            let (lock, cvar) = &*self.inner.scheduler;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.limit = clamped;
+            cvar.notify_all();
+        }
+        {
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.settings.max_concurrency = clamped;
+        }
+        self.persist_all();
+    }
+
     pub fn sync_workspace_meta(
         &self,
         projects: Vec<PersistedProject>,
         selected_project_id: Option<String>,
-        settings: WorkspaceSettings,
+        mut settings: WorkspaceSettings,
     ) {
+        let clamped = settings.max_concurrency.clamp(1, 8);
+        settings.max_concurrency = clamped;
+        {
+            let (lock, cvar) = &*self.inner.scheduler;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.limit = clamped;
+            cvar.notify_all();
+        }
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             meta.projects = projects;
@@ -166,15 +231,44 @@ impl Orchestrator {
             id
         };
 
+        let worker_adapter = self
+            .inner
+            .config
+            .adapters
+            .resolve(req.worker_adapter_id.as_deref());
+        let reviewer_adapter = self
+            .inner
+            .config
+            .adapters
+            .resolve(req.reviewer_adapter_id.as_deref());
+        let worker_adapter_id = worker_adapter.id().to_string();
+        let reviewer_adapter_id = reviewer_adapter.id().to_string();
+        let depends_on = req
+            .depends_on
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         let now = now_ms();
+        let initial_status = match &depends_on {
+            Some(dep) => TaskStatus::WaitingForDependency {
+                dependency_id: dep.clone(),
+            },
+            None => TaskStatus::Queued,
+        };
+
         let mut record = TaskRecord {
             id: task_id.clone(),
             project_id: req.project_id.clone(),
             title: req.title.clone(),
             prompt: req.prompt.clone(),
             check_command: req.check_command.clone(),
-            adapter_id: self.inner.config.adapter.id().to_string(),
-            status: TaskStatus::Queued,
+            adapter_id: worker_adapter_id.clone(),
+            worker_adapter_id: worker_adapter_id.clone(),
+            reviewer_adapter_id: reviewer_adapter_id.clone(),
+            depends_on: depends_on.clone(),
+            status: initial_status,
             attempt: 0,
             max_attempts: self.inner.config.retry_policy.max_worker_attempts.max(1),
             worktree: None,
@@ -188,13 +282,21 @@ impl Orchestrator {
             created_at_ms: now,
             updated_at_ms: now,
         };
+
+        let dep_note = depends_on
+            .as_deref()
+            .map(|d| format!("; waiting on `{d}` merge"))
+            .unwrap_or_default();
         record.push_timeline(
             0,
             TimelineKind::System,
-            "Task queued",
+            if depends_on.is_some() {
+                "Task waiting on dependency"
+            } else {
+                "Task queued"
+            },
             format!(
-                "Adapter `{}` assigned for repository `{}` (base `{}`).",
-                self.inner.config.adapter.id(),
+                "Worker `{worker_adapter_id}`, reviewer `{reviewer_adapter_id}` on `{}` (base `{}`){dep_note}.",
                 req.repo_path.display(),
                 req.base_branch
             ),
@@ -229,7 +331,7 @@ impl Orchestrator {
         let orch = self.clone();
         let tid = task_id.clone();
         thread::spawn(move || {
-            orch.run_task_thread(&tid, req, control);
+            orch.run_task_thread(&tid, req, control, None, 1, None);
         });
 
         Ok(task_id)
@@ -261,6 +363,42 @@ impl Orchestrator {
         Ok(())
     }
 
+    pub fn pause_all(&self) -> usize {
+        let ids: Vec<String> = {
+            let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks
+                .values()
+                .filter(|t| t.status.is_running() && !matches!(t.status, TaskStatus::Merging))
+                .map(|t| t.id.clone())
+                .collect()
+        };
+        let mut count = 0usize;
+        for id in ids {
+            if self.pause_task(&id).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn resume_all(&self) -> usize {
+        let ids: Vec<String> = {
+            let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            tasks
+                .values()
+                .filter(|t| matches!(t.status, TaskStatus::Paused { .. }))
+                .map(|t| t.id.clone())
+                .collect()
+        };
+        let mut count = 0usize;
+        for id in ids {
+            if self.resume_task(&id).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn cancel_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
         let control = self
             .inner
@@ -271,6 +409,162 @@ impl Orchestrator {
             .cloned()
             .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
         control.cancel();
+        Ok(())
+    }
+
+    pub fn request_repair(
+        &self,
+        task_id: &str,
+        instructions: String,
+    ) -> Result<(), OrchestratorError> {
+        let trimmed = instructions.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(OrchestratorError::InvalidInput(
+                "Repair instructions cannot be empty.".to_string(),
+            ));
+        }
+
+        let (req, handle, next_attempt) = {
+            let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let task = tasks
+                .get_mut(task_id)
+                .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+            let allowed = matches!(
+                task.status,
+                TaskStatus::AwaitingApproval | TaskStatus::Failed { .. }
+            );
+            if !allowed {
+                return Err(OrchestratorError::InvalidState {
+                    status: task.status.label(),
+                    action: "request_repair",
+                });
+            }
+            let handle = task
+                .worktree
+                .clone()
+                .filter(|w| w.worktree_path.exists())
+                .ok_or_else(|| OrchestratorError::MissingWorktree(task_id.to_string()))?;
+
+            let next_attempt = task.attempt + 1;
+            task.max_attempts = task.max_attempts.max(next_attempt);
+            task.status = TaskStatus::Queued;
+            task.push_timeline(
+                next_attempt,
+                TimelineKind::Approval,
+                "Human requested targeted repair",
+                trimmed.clone(),
+                None,
+            );
+            let req = NewTaskRequest {
+                project_id: task.project_id.clone(),
+                repo_path: task.repo_path.clone(),
+                base_branch: task.base_branch.clone(),
+                title: task.title.clone(),
+                prompt: task.prompt.clone(),
+                check_command: task.check_command.clone(),
+                worker_adapter_id: Some(task.worker_adapter_id.clone()),
+                reviewer_adapter_id: Some(task.reviewer_adapter_id.clone()),
+                depends_on: task.depends_on.clone(),
+            };
+            let snap = task.clone();
+            drop(tasks);
+            self.emit_snapshot(&snap);
+            (req, handle, next_attempt)
+        };
+
+        let control = ExecutionControl::new();
+        {
+            let mut controls = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            controls.insert(task_id.to_string(), control.clone());
+        }
+        self.persist_all();
+
+        let orch = self.clone();
+        let tid = task_id.to_string();
+        thread::spawn(move || {
+            orch.run_task_thread(
+                &tid,
+                req,
+                control,
+                Some(handle),
+                next_attempt,
+                Some(trimmed),
+            );
+        });
+
+        Ok(())
+    }
+
+    pub fn resume_interrupted_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
+        let (req, existing_wt, start_attempt) = {
+            let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let task = tasks
+                .get_mut(task_id)
+                .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+            if !matches!(task.status, TaskStatus::Interrupted { .. }) {
+                return Err(OrchestratorError::InvalidState {
+                    status: task.status.label(),
+                    action: "resume_interrupted_task",
+                });
+            }
+            let start_attempt = (task.attempt + 1).max(1);
+            task.max_attempts = task.max_attempts.max(start_attempt);
+            let existing_wt = task.worktree.clone().filter(|w| w.worktree_path.exists());
+            task.status = match &task.depends_on {
+                Some(dep) => TaskStatus::WaitingForDependency {
+                    dependency_id: dep.clone(),
+                },
+                None => TaskStatus::Queued,
+            };
+            task.push_timeline(
+                start_attempt,
+                TimelineKind::System,
+                "Resuming interrupted session",
+                if existing_wt.is_some() {
+                    "Reusing existing isolated worktree from previous session."
+                } else {
+                    "Creating a fresh isolated worktree to resume execution."
+                },
+                None,
+            );
+            let req = NewTaskRequest {
+                project_id: task.project_id.clone(),
+                repo_path: task.repo_path.clone(),
+                base_branch: task.base_branch.clone(),
+                title: task.title.clone(),
+                prompt: task.prompt.clone(),
+                check_command: task.check_command.clone(),
+                worker_adapter_id: Some(task.worker_adapter_id.clone()),
+                reviewer_adapter_id: Some(task.reviewer_adapter_id.clone()),
+                depends_on: task.depends_on.clone(),
+            };
+            let snap = task.clone();
+            drop(tasks);
+            self.emit_snapshot(&snap);
+            (req, existing_wt, start_attempt)
+        };
+
+        let control = ExecutionControl::new();
+        {
+            let mut controls = self
+                .inner
+                .controls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            controls.insert(task_id.to_string(), control.clone());
+        }
+        self.persist_all();
+
+        let orch = self.clone();
+        let tid = task_id.to_string();
+        thread::spawn(move || {
+            orch.run_task_thread(&tid, req, control, existing_wt, start_attempt, None);
+        });
+
         Ok(())
     }
 
@@ -337,6 +631,7 @@ impl Orchestrator {
                             Some(true),
                         );
                     });
+                    orch.notify_dep_change();
                     orch.emit_toast(
                         format!("Merged {tid} into {}", result.merged_into_branch),
                         false,
@@ -413,6 +708,7 @@ impl Orchestrator {
                     Some(false),
                 );
             });
+            orch.notify_dep_change();
             orch.emit_toast(format!("Rejected and discarded {tid}"), false);
             orch.persist_all();
         });
@@ -420,8 +716,23 @@ impl Orchestrator {
         Ok(())
     }
 
-    fn run_task_thread(&self, task_id: &str, req: NewTaskRequest, control: ExecutionControl) {
-        let outcome = self.execute_workflow(task_id, &req, &control);
+    fn run_task_thread(
+        &self,
+        task_id: &str,
+        req: NewTaskRequest,
+        control: ExecutionControl,
+        existing_worktree: Option<WorktreeHandle>,
+        start_attempt: u32,
+        initial_feedback: Option<String>,
+    ) {
+        let outcome = self.execute_workflow(
+            task_id,
+            &req,
+            &control,
+            existing_worktree,
+            start_attempt,
+            initial_feedback,
+        );
         if let Err(err) = outcome {
             match err {
                 WorkflowError::Cancelled(handle) => {
@@ -438,6 +749,7 @@ impl Orchestrator {
                             None,
                         );
                     });
+                    self.notify_dep_change();
                     self.emit_toast(format!("Cancelled {task_id}"), false);
                 }
                 WorkflowError::Failed(reason) => {
@@ -453,6 +765,7 @@ impl Orchestrator {
                             Some(false),
                         );
                     });
+                    self.notify_dep_change();
                     self.emit_toast(format!("Task {task_id} failed: {reason}"), true);
                 }
             }
@@ -473,53 +786,221 @@ impl Orchestrator {
         task_id: &str,
         req: &NewTaskRequest,
         control: &ExecutionControl,
+        existing_worktree: Option<WorktreeHandle>,
+        start_attempt: u32,
+        initial_feedback: Option<String>,
     ) -> Result<(), WorkflowError> {
-        self.checkpoint_stage(task_id, "creating_worktree", None, control)?;
+        if let Some(dep_id) = &req.depends_on {
+            self.wait_for_dependency(task_id, dep_id, control)?;
+            self.mutate_and_emit(task_id, |task| {
+                task.status = TaskStatus::Queued;
+                task.push_timeline(
+                    task.attempt,
+                    TimelineKind::System,
+                    format!("Dependency `{dep_id}` merged"),
+                    "Proceeding to queue for an execution slot on the updated base branch.",
+                    Some(true),
+                );
+            });
+            self.persist_all();
+        }
 
-        self.mutate_and_emit(task_id, |task| {
-            task.status = TaskStatus::CreatingWorktree;
-            task.push_timeline(
-                0,
-                TimelineKind::System,
-                "Creating isolated Git worktree",
-                format!("Branching from `{}`.", req.base_branch),
-                None,
-            );
-        });
+        let _slot = self.acquire_slot(task_id, existing_worktree.as_ref(), control)?;
 
-        let worktree = self
+        self.checkpoint_stage(
+            task_id,
+            "creating_worktree",
+            existing_worktree.as_ref(),
+            control,
+        )?;
+
+        let worktree = if let Some(wt) = existing_worktree {
+            wt
+        } else {
+            self.mutate_and_emit(task_id, |task| {
+                task.status = TaskStatus::CreatingWorktree;
+                task.push_timeline(
+                    0,
+                    TimelineKind::System,
+                    "Creating isolated Git worktree",
+                    format!("Branching from `{}`.", req.base_branch),
+                    None,
+                );
+            });
+
+            let wt = self
+                .inner
+                .config
+                .workspace
+                .create_worktree(
+                    &req.repo_path,
+                    &self.inner.config.worktrees_root,
+                    task_id,
+                    &req.base_branch,
+                )
+                .map_err(|e| WorkflowError::Failed(e.to_string()))?;
+
+            self.mutate_and_emit(task_id, |task| {
+                task.worktree = Some(wt.clone());
+                task.push_timeline(
+                    0,
+                    TimelineKind::System,
+                    "Worktree ready",
+                    format!(
+                        "Branch `{}` at `{}`",
+                        wt.branch_name,
+                        wt.worktree_path.display()
+                    ),
+                    Some(true),
+                );
+            });
+            self.persist_all();
+            wt
+        };
+
+        self.run_attempts_loop(
+            task_id,
+            req,
+            &worktree,
+            control,
+            start_attempt,
+            initial_feedback,
+        )
+    }
+
+    fn wait_for_dependency(
+        &self,
+        task_id: &str,
+        dep_id: &str,
+        control: &ExecutionControl,
+    ) -> Result<(), WorkflowError> {
+        loop {
+            if control.is_cancelled() {
+                return Err(WorkflowError::Cancelled(None));
+            }
+            let dep_status = self.get_task(dep_id).map(|t| t.status);
+            match dep_status {
+                Some(TaskStatus::Merged { .. }) => return Ok(()),
+                Some(
+                    TaskStatus::Rejected
+                    | TaskStatus::Cancelled
+                    | TaskStatus::Failed { .. }
+                    | TaskStatus::Interrupted { .. },
+                ) => {
+                    let status = dep_status.unwrap();
+                    return Err(WorkflowError::Failed(format!(
+                        "Dependency `{dep_id}` ended without merging ({}).",
+                        status.label()
+                    )));
+                }
+                None => {
+                    return Err(WorkflowError::Failed(format!(
+                        "Dependency `{dep_id}` was not found."
+                    )));
+                }
+                Some(_) => {
+                    let needs_update = self.get_task(task_id).is_some_and(|t| {
+                        !matches!(
+                            t.status,
+                            TaskStatus::WaitingForDependency { ref dependency_id } if dependency_id == dep_id
+                        )
+                    });
+                    if needs_update {
+                        self.mutate_and_emit(task_id, |task| {
+                            task.status = TaskStatus::WaitingForDependency {
+                                dependency_id: dep_id.to_string(),
+                            };
+                        });
+                    }
+                    let (lock, cvar) = &*self.inner.dep_notify;
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = cvar
+                        .wait_timeout(guard, Duration::from_millis(40))
+                        .unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
+    }
+
+    fn acquire_slot(
+        &self,
+        task_id: &str,
+        existing_wt: Option<&WorktreeHandle>,
+        control: &ExecutionControl,
+    ) -> Result<SlotGuard, WorkflowError> {
+        let mut logged_queue = false;
+        loop {
+            if control.is_cancelled() {
+                return Err(WorkflowError::Cancelled(existing_wt.cloned()));
+            }
+            if control.is_paused() {
+                self.checkpoint_stage(task_id, "queued", existing_wt, control)?;
+                continue;
+            }
+            let (lock, cvar) = &*self.inner.scheduler;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.running < state.limit {
+                state.running += 1;
+                return Ok(SlotGuard {
+                    scheduler: Arc::clone(&self.inner.scheduler),
+                });
+            }
+            if !logged_queue {
+                let running = state.running;
+                let limit = state.limit;
+                drop(state);
+                logged_queue = true;
+                self.mutate_and_emit(task_id, |task| {
+                    task.status = TaskStatus::Queued;
+                    task.push_timeline(
+                        task.attempt,
+                        TimelineKind::System,
+                        "Queued for concurrency slot",
+                        format!("Waiting for an execution slot ({running}/{limit} active)."),
+                        None,
+                    );
+                });
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar
+                    .wait_timeout(guard, Duration::from_millis(40))
+                    .unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let _ = cvar
+                .wait_timeout(state, Duration::from_millis(40))
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn run_attempts_loop(
+        &self,
+        task_id: &str,
+        req: &NewTaskRequest,
+        worktree: &WorktreeHandle,
+        control: &ExecutionControl,
+        start_attempt: u32,
+        initial_feedback: Option<String>,
+    ) -> Result<(), WorkflowError> {
+        let worker_adapter = self
             .inner
             .config
-            .workspace
-            .create_worktree(
-                &req.repo_path,
-                &self.inner.config.worktrees_root,
-                task_id,
-                &req.base_branch,
-            )
-            .map_err(|e| WorkflowError::Failed(e.to_string()))?;
+            .adapters
+            .resolve(req.worker_adapter_id.as_deref());
+        let reviewer_adapter = self
+            .inner
+            .config
+            .adapters
+            .resolve(req.reviewer_adapter_id.as_deref());
 
-        self.mutate_and_emit(task_id, |task| {
-            task.worktree = Some(worktree.clone());
-            task.push_timeline(
-                0,
-                TimelineKind::System,
-                "Worktree ready",
-                format!(
-                    "Branch `{}` at `{}`",
-                    worktree.branch_name,
-                    worktree.worktree_path.display()
-                ),
-                Some(true),
-            );
-        });
-        self.persist_all();
+        let max_attempts = self
+            .get_task(task_id)
+            .map(|t| t.max_attempts)
+            .unwrap_or_else(|| self.inner.config.retry_policy.max_worker_attempts.max(1))
+            .max(start_attempt);
+        let mut review_feedback = initial_feedback;
 
-        let max_attempts = self.inner.config.retry_policy.max_worker_attempts.max(1);
-        let mut review_feedback: Option<String> = None;
-
-        for attempt in 1..=max_attempts {
-            self.checkpoint_stage(task_id, "worker", Some(&worktree), control)?;
+        for attempt in start_attempt..=max_attempts {
+            self.checkpoint_stage(task_id, "worker", Some(worktree), control)?;
 
             // Worker turn.
             self.mutate_and_emit(task_id, |task| {
@@ -544,18 +1025,16 @@ impl Orchestrator {
             let mut emit_worker = |ev: AgentEvent| {
                 self.record_agent_event(task_id, attempt, &resume_status, ev);
             };
-            self.inner
-                .config
-                .adapter
+            worker_adapter
                 .run_turn(&worker_req, control, &mut emit_worker)
-                .map_err(|e| map_runtime_err(e, Some(&worktree)))?;
+                .map_err(|e| map_runtime_err(e, Some(worktree)))?;
 
             // Inspect real worktree diff.
             let diff = self
                 .inner
                 .config
                 .workspace
-                .inspect_diff(&worktree)
+                .inspect_diff(worktree)
                 .map_err(|e| WorkflowError::Failed(e.to_string()))?;
             let changed_files: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
             self.mutate_and_emit(task_id, |task| {
@@ -563,7 +1042,7 @@ impl Orchestrator {
             });
             self.persist_all();
 
-            self.checkpoint_stage(task_id, "checks", Some(&worktree), control)?;
+            self.checkpoint_stage(task_id, "checks", Some(worktree), control)?;
 
             // Run real verification command inside worktree.
             self.mutate_and_emit(task_id, |task| {
@@ -611,7 +1090,7 @@ impl Orchestrator {
             });
             self.persist_all();
 
-            self.checkpoint_stage(task_id, "reviewer", Some(&worktree), control)?;
+            self.checkpoint_stage(task_id, "reviewer", Some(worktree), control)?;
 
             // Reviewer turn.
             self.mutate_and_emit(task_id, |task| {
@@ -634,12 +1113,9 @@ impl Orchestrator {
             let mut emit_reviewer = |ev: AgentEvent| {
                 self.record_agent_event(task_id, attempt, &rev_resume_status, ev);
             };
-            let review_res = self
-                .inner
-                .config
-                .adapter
+            let review_res = reviewer_adapter
                 .run_turn(&reviewer_req, control, &mut emit_reviewer)
-                .map_err(|e| map_runtime_err(e, Some(&worktree)))?;
+                .map_err(|e| map_runtime_err(e, Some(worktree)))?;
 
             match review_res.review_outcome {
                 Some(ReviewOutcome::Approved { summary }) => {
@@ -647,7 +1123,7 @@ impl Orchestrator {
                         .inner
                         .config
                         .workspace
-                        .inspect_diff(&worktree)
+                        .inspect_diff(worktree)
                         .unwrap_or(diff);
                     self.mutate_and_emit(task_id, |task| {
                         task.diff = final_diff;
@@ -883,6 +1359,13 @@ impl Orchestrator {
             task.clone()
         };
         self.emit_snapshot(&snap);
+    }
+
+    fn notify_dep_change(&self) {
+        let (lock, cvar) = &*self.inner.dep_notify;
+        let mut epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *epoch = epoch.wrapping_add(1);
+        cvar.notify_all();
     }
 
     fn emit_snapshot(&self, record: &TaskRecord) {

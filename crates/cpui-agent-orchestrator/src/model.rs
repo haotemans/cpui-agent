@@ -23,6 +23,7 @@ impl Default for RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskStatus {
     Queued,
+    WaitingForDependency { dependency_id: String },
     CreatingWorktree,
     WorkerRunning { attempt: u32 },
     ChecksRunning { attempt: u32 },
@@ -41,6 +42,7 @@ impl TaskStatus {
     pub fn label(&self) -> &'static str {
         match self {
             TaskStatus::Queued => "Queued",
+            TaskStatus::WaitingForDependency { .. } => "Waiting",
             TaskStatus::CreatingWorktree => "Creating Worktree",
             TaskStatus::WorkerRunning { .. } => "Worker Running",
             TaskStatus::ChecksRunning { .. } => "Running Checks",
@@ -69,12 +71,30 @@ impl TaskStatus {
     }
 
     pub fn is_active(&self) -> bool {
-        self.is_running() || matches!(self, TaskStatus::Paused { .. })
+        self.is_running()
+            || matches!(
+                self,
+                TaskStatus::Paused { .. } | TaskStatus::WaitingForDependency { .. }
+            )
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            TaskStatus::Merged { .. }
+                | TaskStatus::Rejected
+                | TaskStatus::Cancelled
+                | TaskStatus::Failed { .. }
+                | TaskStatus::Interrupted { .. }
+        )
     }
 
     pub fn to_persisted(&self) -> (&'static str, Option<String>) {
         match self {
             TaskStatus::Queued => ("queued", None),
+            TaskStatus::WaitingForDependency { dependency_id } => {
+                ("waiting_for_dependency", Some(dependency_id.clone()))
+            }
             TaskStatus::CreatingWorktree => ("creating_worktree", None),
             TaskStatus::WorkerRunning { attempt } => ("worker_running", Some(attempt.to_string())),
             TaskStatus::ChecksRunning { attempt } => ("checks_running", Some(attempt.to_string())),
@@ -97,6 +117,9 @@ impl TaskStatus {
     pub fn from_persisted(status: &str, detail: Option<&str>, attempt: u32) -> Self {
         match status {
             "queued" => TaskStatus::Queued,
+            "waiting_for_dependency" => TaskStatus::WaitingForDependency {
+                dependency_id: detail.unwrap_or_default().to_string(),
+            },
             "creating_worktree" => TaskStatus::CreatingWorktree,
             "worker_running" => TaskStatus::WorkerRunning {
                 attempt: detail.and_then(|d| d.parse().ok()).unwrap_or(attempt),
@@ -214,6 +237,12 @@ pub struct NewTaskRequest {
     pub title: String,
     pub prompt: String,
     pub check_command: String,
+    #[serde(default)]
+    pub worker_adapter_id: Option<String>,
+    #[serde(default)]
+    pub reviewer_adapter_id: Option<String>,
+    #[serde(default)]
+    pub depends_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +253,9 @@ pub struct TaskRecord {
     pub prompt: String,
     pub check_command: String,
     pub adapter_id: String,
+    pub worker_adapter_id: String,
+    pub reviewer_adapter_id: String,
+    pub depends_on: Option<String>,
     pub status: TaskStatus,
     pub attempt: u32,
     pub max_attempts: u32,
@@ -271,6 +303,9 @@ impl TaskRecord {
             prompt: self.prompt.clone(),
             check_command: self.check_command.clone(),
             adapter_id: self.adapter_id.clone(),
+            worker_adapter_id: self.worker_adapter_id.clone(),
+            reviewer_adapter_id: self.reviewer_adapter_id.clone(),
+            depends_on: self.depends_on.clone(),
             status: status.to_string(),
             status_detail,
             attempt: self.attempt,
@@ -348,6 +383,16 @@ impl TaskRecord {
             _ => None,
         };
         let status = TaskStatus::from_persisted(&p.status, p.status_detail.as_deref(), p.attempt);
+        let worker_adapter_id = if p.worker_adapter_id.is_empty() {
+            p.adapter_id.clone()
+        } else {
+            p.worker_adapter_id
+        };
+        let reviewer_adapter_id = if p.reviewer_adapter_id.is_empty() {
+            p.adapter_id.clone()
+        } else {
+            p.reviewer_adapter_id
+        };
         Self {
             id: p.id,
             project_id: p.project_id,
@@ -355,6 +400,9 @@ impl TaskRecord {
             prompt: p.prompt,
             check_command: p.check_command,
             adapter_id: p.adapter_id,
+            worker_adapter_id,
+            reviewer_adapter_id,
+            depends_on: p.depends_on,
             status,
             attempt: p.attempt,
             max_attempts: p.max_attempts,
@@ -412,6 +460,46 @@ impl TaskRecord {
             created_at_ms: p.created_at_ms,
             updated_at_ms: p.updated_at_ms,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FleetSummary {
+    pub total: usize,
+    pub running: usize,
+    pub queued: usize,
+    pub waiting: usize,
+    pub paused: usize,
+    pub awaiting_approval: usize,
+    pub merged: usize,
+    pub finished_other: usize,
+}
+
+impl FleetSummary {
+    pub fn from_tasks(tasks: &[TaskRecord]) -> Self {
+        let mut s = Self {
+            total: tasks.len(),
+            ..Self::default()
+        };
+        for t in tasks {
+            match t.status {
+                TaskStatus::Queued => s.queued += 1,
+                TaskStatus::WaitingForDependency { .. } => s.waiting += 1,
+                TaskStatus::CreatingWorktree
+                | TaskStatus::WorkerRunning { .. }
+                | TaskStatus::ChecksRunning { .. }
+                | TaskStatus::ReviewerRunning { .. }
+                | TaskStatus::Merging => s.running += 1,
+                TaskStatus::Paused { .. } => s.paused += 1,
+                TaskStatus::AwaitingApproval => s.awaiting_approval += 1,
+                TaskStatus::Merged { .. } => s.merged += 1,
+                TaskStatus::Rejected
+                | TaskStatus::Cancelled
+                | TaskStatus::Failed { .. }
+                | TaskStatus::Interrupted { .. } => s.finished_other += 1,
+            }
+        }
+        s
     }
 }
 

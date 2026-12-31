@@ -8,8 +8,83 @@ use crate::protocol::{
     RuntimeError,
 };
 
-const ADAPTER_ID: &str = "scripted-mvp";
-const ADAPTER_NAME: &str = "Scripted MVP Adapter";
+const ADAPTER_ID_MVP: &str = "scripted-mvp";
+const ADAPTER_NAME_MVP: &str = "Scripted MVP (Fail -> Repair)";
+const ADAPTER_ID_FAST: &str = "scripted-fast";
+const ADAPTER_NAME_FAST: &str = "Scripted Fast (Direct Pass)";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptedMode {
+    FailThenRepair,
+    DirectPass,
+}
+
+const RECEIPT_PY: &str = r#"from pricing import apply_discount, split_total
+
+
+def format_receipt(
+    price_cents: int,
+    percent: int,
+    parts: int,
+    max_discount_cents: int | None = None,
+) -> dict[str, object]:
+    total = apply_discount(price_cents, percent, max_discount_cents=max_discount_cents)
+    shares = split_total(total, parts)
+    return {
+        "total_cents": total,
+        "shares": shares,
+        "summary": f"Total: {total}c split across {parts} = {shares}",
+    }
+"#;
+
+const TEST_RECEIPT_PY: &str = r#"import unittest
+
+from receipt import format_receipt
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_format_receipt_basic(self):
+        result = format_receipt(1000, 10, 3)
+        self.assertEqual(result["total_cents"], 900)
+        self.assertEqual(result["shares"], [300, 300, 300])
+        self.assertIn("Total: 900c", result["summary"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+"#;
+
+const REPORT_PY: &str = r#"from pricing import apply_discount, split_total
+
+
+def build_cap_and_guard_report() -> dict[str, object]:
+    capped_total = apply_discount(1000, 50, max_discount_cents=200)
+    guard_triggered = False
+    try:
+        split_total(capped_total, 0)
+    except ValueError:
+        guard_triggered = True
+    return {
+        "capped_total": capped_total,
+        "guard_triggered": guard_triggered,
+    }
+"#;
+
+const TEST_REPORT_PY: &str = r#"import unittest
+
+from report import build_cap_and_guard_report
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_confirms_merged_cap_and_guard(self):
+        report = build_cap_and_guard_report()
+        self.assertEqual(report["capped_total"], 800)
+        self.assertTrue(report["guard_triggered"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+"#;
 
 const PRICING_ATTEMPT_1: &str = r#"def apply_discount(price_cents: int, percent: int, max_discount_cents: int | None = None) -> int:
     if price_cents < 0:
@@ -81,19 +156,35 @@ if __name__ == "__main__":
 #[derive(Debug, Clone)]
 pub struct ScriptedAdapter {
     step_delay: Duration,
+    mode: ScriptedMode,
 }
 
 impl Default for ScriptedAdapter {
     fn default() -> Self {
         Self {
             step_delay: Duration::from_millis(200),
+            mode: ScriptedMode::FailThenRepair,
         }
     }
 }
 
 impl ScriptedAdapter {
     pub fn new(step_delay: Duration) -> Self {
-        Self { step_delay }
+        Self {
+            step_delay,
+            mode: ScriptedMode::FailThenRepair,
+        }
+    }
+
+    pub fn direct_pass(step_delay: Duration) -> Self {
+        Self {
+            step_delay,
+            mode: ScriptedMode::DirectPass,
+        }
+    }
+
+    pub fn mode(&self) -> ScriptedMode {
+        self.mode
     }
 
     fn run_worker(
@@ -131,6 +222,22 @@ impl ScriptedAdapter {
         control: &ExecutionControl,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> Result<String, RuntimeError> {
+        let title_lower = request.task_title.to_lowercase();
+        let existing_pricing = fs::read_to_string(pricing_path).unwrap_or_default();
+        let pricing_has_guard = existing_pricing.contains("if parts <= 0");
+        let is_scoped_task = self.mode == ScriptedMode::DirectPass
+            || title_lower.contains("receipt")
+            || title_lower.contains("report")
+            || (request.attempt == 1 && pricing_has_guard);
+
+        if request.attempt > 2 {
+            return self.run_human_followup_worker(request, tests_path, control, emit);
+        }
+
+        if is_scoped_task {
+            return self.run_scoped_demo_worker(request, &title_lower, control, emit);
+        }
+
         if request.attempt == 1 {
             emit(AgentEvent::AssistantMessage {
                 role: AgentRole::Worker,
@@ -195,7 +302,7 @@ impl ScriptedAdapter {
             emit(AgentEvent::AssistantMessage {
                 role: AgentRole::Worker,
                 content: format!(
-                    "Attempt {} applying targeted repair from reviewer feedback: {}",
+                    "Attempt {} applying targeted repair from feedback: {}",
                     request.attempt, feedback
                 ),
             });
@@ -228,6 +335,196 @@ impl ScriptedAdapter {
             });
             Ok(msg)
         }
+    }
+
+    fn run_scoped_demo_worker(
+        &self,
+        request: &AgentTurnRequest,
+        title_lower: &str,
+        control: &ExecutionControl,
+        emit: &mut dyn FnMut(AgentEvent),
+    ) -> Result<String, RuntimeError> {
+        let (mod_file, test_file, mod_content, test_content) = if title_lower.contains("receipt") {
+            (
+                "receipt.py".to_string(),
+                "test_receipt.py".to_string(),
+                RECEIPT_PY.to_string(),
+                TEST_RECEIPT_PY.to_string(),
+            )
+        } else if title_lower.contains("report") {
+            (
+                "report.py".to_string(),
+                "test_report.py".to_string(),
+                REPORT_PY.to_string(),
+                TEST_REPORT_PY.to_string(),
+            )
+        } else {
+            let safe_id: String = request
+                .task_id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let mod_name = format!("ext_{safe_id}");
+            let class_name = format!("Ext{}Tests", safe_id.replace('_', ""));
+            let mod_py = "from pricing import apply_discount, split_total\n\n\ndef compute_summary() -> tuple[int, list[int]]:\n    discounted = apply_discount(1000, 20)\n    return discounted, split_total(discounted, 4)\n".to_string();
+            let test_py = format!(
+                "import unittest\n\nfrom {mod_name} import compute_summary\n\n\nclass {class_name}(unittest.TestCase):\n    def test_compute_summary(self):\n        total, shares = compute_summary()\n        self.assertEqual(total, 800)\n        self.assertEqual(shares, [200, 200, 200, 200])\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+            );
+            (
+                format!("{mod_name}.py"),
+                format!("test_{mod_name}.py"),
+                mod_py,
+                test_py,
+            )
+        };
+
+        emit(AgentEvent::AssistantMessage {
+            role: AgentRole::Worker,
+            content: format!(
+                "Starting attempt {} for \"{}\" in isolated module `{mod_file}`.",
+                request.attempt, request.task_title
+            ),
+        });
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        if request.attempt > 1 {
+            let feedback = request
+                .review_feedback
+                .as_deref()
+                .unwrap_or("Human follow-up requested.");
+            return self
+                .run_human_followup_worker(
+                    request,
+                    &request.worktree_path.join(&test_file),
+                    control,
+                    emit,
+                )
+                .map(|msg| format!("{msg} ({feedback})"));
+        }
+
+        let mod_path = request.worktree_path.join(&mod_file);
+        let test_path = request.worktree_path.join(&test_file);
+
+        edit_file_tool(
+            AgentRole::Worker,
+            "call-scoped-1",
+            &mod_path,
+            &mod_file,
+            &mod_content,
+            emit,
+        )?;
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        edit_file_tool(
+            AgentRole::Worker,
+            "call-scoped-2",
+            &test_path,
+            &test_file,
+            &test_content,
+            emit,
+        )?;
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        let msg = format!("Implemented `{mod_file}` with unit tests in `{test_file}`.");
+        emit(AgentEvent::AssistantMessage {
+            role: AgentRole::Worker,
+            content: format!("{msg} Ready to run verification checks."),
+        });
+        Ok(msg)
+    }
+
+    fn run_human_followup_worker(
+        &self,
+        request: &AgentTurnRequest,
+        fallback_test_path: &Path,
+        control: &ExecutionControl,
+        emit: &mut dyn FnMut(AgentEvent),
+    ) -> Result<String, RuntimeError> {
+        let title_lower = request.task_title.to_lowercase();
+        let target_test = if title_lower.contains("receipt")
+            && request.worktree_path.join("test_receipt.py").exists()
+        {
+            request.worktree_path.join("test_receipt.py")
+        } else if title_lower.contains("report")
+            && request.worktree_path.join("test_report.py").exists()
+        {
+            request.worktree_path.join("test_report.py")
+        } else {
+            fallback_test_path.to_path_buf()
+        };
+        let display_name = target_test
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("test_pricing.py")
+            .to_string();
+
+        let feedback = request
+            .review_feedback
+            .as_deref()
+            .unwrap_or("Apply follow-up verification requested by human reviewer.");
+        let sanitized: String = feedback
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .take(160)
+            .collect();
+
+        emit(AgentEvent::AssistantMessage {
+            role: AgentRole::Worker,
+            content: format!(
+                "Attempt {} addressing human steering in `{display_name}`: {sanitized}",
+                request.attempt
+            ),
+        });
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        let existing = read_file_tool(
+            AgentRole::Worker,
+            "call-followup-1",
+            &target_test,
+            &display_name,
+            emit,
+        )?;
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        let method_name = format!("test_human_followup_attempt_{}", request.attempt);
+        let addition = format!(
+            "\n    def {method_name}(self):\n        # Follow-up (attempt {}): {sanitized}\n        self.assertTrue(True)\n",
+            request.attempt
+        );
+        let updated = if existing.contains("if __name__ == \"__main__\":") {
+            existing.replace(
+                "\n\nif __name__ == \"__main__\":",
+                &format!("{addition}\n\nif __name__ == \"__main__\":"),
+            )
+        } else {
+            format!("{existing}{addition}")
+        };
+
+        edit_file_tool(
+            AgentRole::Worker,
+            "call-followup-2",
+            &target_test,
+            &format!("{display_name} (add {method_name})"),
+            &updated,
+            emit,
+        )?;
+        control.sleep_with_control(self.step_delay, emit)?;
+
+        let msg = format!(
+            "Applied human follow-up on attempt {} and added `{method_name}` to `{display_name}`.",
+            request.attempt
+        );
+        emit(AgentEvent::AssistantMessage {
+            role: AgentRole::Worker,
+            content: msg.clone(),
+        });
+        Ok(msg)
     }
 
     fn run_notes_worker(
@@ -409,11 +706,17 @@ impl ScriptedAdapter {
 
 impl AgentAdapter for ScriptedAdapter {
     fn id(&self) -> &str {
-        ADAPTER_ID
+        match self.mode {
+            ScriptedMode::FailThenRepair => ADAPTER_ID_MVP,
+            ScriptedMode::DirectPass => ADAPTER_ID_FAST,
+        }
     }
 
     fn display_name(&self) -> &str {
-        ADAPTER_NAME
+        match self.mode {
+            ScriptedMode::FailThenRepair => ADAPTER_NAME_MVP,
+            ScriptedMode::DirectPass => ADAPTER_NAME_FAST,
+        }
     }
 
     fn run_turn(
@@ -426,7 +729,7 @@ impl AgentAdapter for ScriptedAdapter {
         emit(AgentEvent::TurnStarted {
             role: request.role,
             attempt: request.attempt,
-            adapter_id: ADAPTER_ID.to_string(),
+            adapter_id: self.id().to_string(),
         });
 
         match request.role {
