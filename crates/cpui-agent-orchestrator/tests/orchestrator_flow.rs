@@ -494,3 +494,108 @@ fn interrupted_task_can_be_resumed_after_reload() {
     });
     assert!(resumed.attempt >= 2);
 }
+
+#[test]
+fn custom_cli_worker_with_native_lead_advisor_merges_cleanly() {
+    use cpui_agent_persistence::{PersistedAgentProfile, PersistedNativeAgentConfig};
+    use cpui_agent_runtime::{
+        AgentProfile, AgentProtocol, ModelCapabilityTier, NATIVE_AGENT_ID, NativeAgentConfig,
+        NativeStance,
+    };
+
+    let tmp = tempdir().unwrap();
+    let demo = DemoRepoFixture::create_or_reset(&tmp.path().join("demo")).unwrap();
+    let (orch, _rx) = make_orchestrator(
+        tmp.path().join("worktrees"),
+        tmp.path().join("workspace.json"),
+        Duration::ZERO,
+        2,
+    );
+
+    let py_script = r"
+import pathlib
+pathlib.Path('custom_note.txt').write_text('byo-cli-ok', encoding='utf-8')
+print('Custom CLI worker wrote custom_note.txt')
+";
+    let profile = AgentProfile {
+        id: "custom-byo".to_string(),
+        display_name: "Custom BYO Worker".to_string(),
+        description: "Test custom CLI".to_string(),
+        program: cpui_agent_workspace::PYTHON_BIN.to_string(),
+        args_template: vec!["-c".to_string(), py_script.to_string()],
+        protocol: AgentProtocol::CliPrompt,
+        prompt_via_stdin: true,
+        install_command: String::new(),
+        homepage: String::new(),
+        capability_tier: ModelCapabilityTier::Frontier,
+        model_hint: "astra".to_string(),
+        enabled: true,
+        builtin_catalog: false,
+    };
+    let persisted = PersistedAgentProfile {
+        id: profile.id.clone(),
+        display_name: profile.display_name.clone(),
+        description: profile.description.clone(),
+        program: profile.program.clone(),
+        args_template: profile.args_template.clone(),
+        protocol: profile.protocol.as_str().to_string(),
+        prompt_via_stdin: profile.prompt_via_stdin,
+        install_command: String::new(),
+        homepage: String::new(),
+        capability_tier: profile.capability_tier.as_str().to_string(),
+        model_hint: profile.model_hint.clone(),
+        enabled: true,
+        builtin_catalog: false,
+    };
+    orch.sync_agent_profiles(&[profile], vec![persisted]);
+    orch.sync_native_agent(
+        &NativeAgentConfig {
+            stance: NativeStance::LeadAdvisor,
+            capability_tier: ModelCapabilityTier::Frontier,
+            model_hint: "astra".to_string(),
+            custom_notes: String::new(),
+        },
+        PersistedNativeAgentConfig::default(),
+    );
+
+    let id = orch
+        .start_task(NewTaskRequest {
+            project_id: "proj-demo".to_string(),
+            repo_path: demo.repo_path.clone(),
+            base_branch: "main".to_string(),
+            title: "Run BYO CLI with Native Advisor".to_string(),
+            prompt: "Add custom_note.txt".to_string(),
+            check_command: demo.default_check_command,
+            worker_adapter_id: Some("custom-byo".to_string()),
+            reviewer_adapter_id: Some(NATIVE_AGENT_ID.to_string()),
+            depends_on: None,
+        })
+        .unwrap();
+
+    let awaiting = wait_for_status(&orch, &id, Duration::from_secs(10), |s| {
+        matches!(s, TaskStatus::AwaitingApproval)
+    });
+    assert_eq!(awaiting.worker_adapter_id, "custom-byo");
+    assert!(
+        awaiting.diff.unified_diff.contains("custom_note.txt"),
+        "expected custom_note.txt in diff; files={:?}; diff={}; timeline={:?}",
+        awaiting.diff.files,
+        awaiting.diff.unified_diff,
+        awaiting.timeline
+    );
+    assert!(
+        awaiting
+            .review_summary
+            .as_deref()
+            .is_some_and(|s| s.contains("Lead Advisor approved") && s.contains("astra"))
+    );
+
+    orch.approve_and_merge(&id).unwrap();
+    wait_for_status(&orch, &id, Duration::from_secs(10), |s| {
+        matches!(s, TaskStatus::Merged { .. })
+    });
+    assert_eq!(
+        std::fs::read_to_string(demo.repo_path.join("custom_note.txt")).unwrap(),
+        "byo-cli-ok"
+    );
+}

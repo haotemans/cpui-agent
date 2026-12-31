@@ -4,34 +4,35 @@
 
 CPUI Agent aims to bring the composable coding-agent experience of Pi into a desktop environment inspired by Orca and T3 Code. It is designed around multiple agents working in parallel, not just a chat window around one CLI.
 
-> Status: Multi-agent orchestration desktop implemented and verified on **CPUI 0.4.3** — featuring a 3-column Fleet Board, concurrency scheduler, DAG dependency chaining, multi-adapter registry (including a Pi-compatible `ProcessJsonlAdapter` subprocess protocol), human follow-up steering, interrupted session recovery, real Git worktrees, and atomic local JSON persistence.
+> Status: Multi-agent orchestration desktop implemented and verified on **CPUI 0.4.3** — featuring a 3-column Fleet Board, **CPUI Native Agent** (`Lead Advisor` / `Deputy`) with capability-calibrated 4-part adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`), plug-and-play **BYO-Agent Hub**, built-in pure-Rust **AI Shell** & **AI Browser**, concurrency scheduler, DAG dependency chaining, real Git worktrees, and atomic local JSON persistence.
 
 ## CPUI-first implementation
 
-CPUI is the required foundation of the desktop application, not merely its name or visual style. Build the workspace shell, session views, task timeline, diff review, and approval UI with CPUI. Do not substitute another desktop UI framework. Keep the agent runtime and orchestration behind interfaces that the CPUI application consumes.
+CPUI is the required foundation of the desktop application, not merely its name or visual style. Build the workspace shell, session views, task timeline, diff review, agent hub, AI shell, AI browser, and approval UI with CPUI. Do not substitute another desktop UI framework (Electron, WebView, Tauri, GPUI, iced, or egui). Keep the agent runtime, tools, and orchestration behind GUI-free interfaces that the CPUI application consumes.
 
 ## Product direction
 
-- **Multi-agent orchestration:** run, monitor, filter, pause/resume all, and schedule parallel tasks with configurable `max_concurrency` (`1..=8`) and `depends_on` DAG pipelines from one Fleet Board.
-- **Runtime adapters:** assign independent Worker and Reviewer adapters per task via `AdapterRegistry`; ships `ScriptedAdapter` (`scripted-mvp` fail→repair and `scripted-fast` direct pass) plus `ProcessJsonlAdapter` for real Pi-compatible JSONL CLI runtimes.
-- **Isolated workspaces:** give each task its own Git worktree and branch to prevent overlapping edits.
-- **Coordinated roles & steering:** let a worker implement changes and a reviewer inspect diffs and test evidence, with automatic retries and explicit human `Request Repair` follow-up steering in the same worktree.
-- **Human control & recovery:** surface tool calls, per-file filtered diffs, check logs, interrupted session recovery (`Resume Recovered`), and explicit approval queues.
+- **CPUI Native Agent & Adaptive Prompting:** moves away from rigid persona roleplay (`"You are a ..."`) to reality-driven 4-part briefs (**Objective**, optional **Process**, **Observed Reality**, **Handling Issues**) calibrated to model capability (`Frontier (Astra / Low-Constraint)`, `Standard`, `Guided`). Runs natively as **Lead Advisor** or **Deputy (Co-Pilot)** alongside external agents.
+- **Bring-Your-Own-Agent (BYO-Agent) Hub:** auto-detect, edit install commands, stream installation logs, probe versions, enable/disable, or register any coding agent CLI (`pi`, `claude`, `codex`, `gemini`, `opencode`, `aider`, or custom scripts/binaries) without provider lock-in.
+- **Built-in AI-designed Shell:** structured command blocks scoped to the selected Git worktree or project root, safety policy guardrails (`Safe Read-Only` / `Workspace Scoped` / `Unrestricted`), automatic secret redaction, live streaming/cancel, and 1-click handoff to task prompts or repair steering.
+- **Built-in AI-designed Browser:** pure-Rust HTTP/HTTPS client (`ureq` + native TLS) with zero Electron/WebView — strips scripts/styles into a clean Reader view, assigns clickable `@e1`/`@e2` semantic element refs to links/forms, pretty-prints JSON, redacts cookie/auth headers, and exports token-budgeted AI snapshots straight into prompts or repairs.
+- **Multi-agent orchestration & human control:** 3-column Fleet Board, configurable `max_concurrency` (`1..=8`), `depends_on` DAG pipelines, fleet `pause_all` / `resume_all`, isolated Git worktrees, per-file filtered diffs, `Request Repair` human steering, interrupted session recovery, and explicit merge/reject approval gates.
 
 ## Workspace crates
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 multi-project switcher, sidebar search/status filters, top-bar `Fleet Board` / `Session Detail` switcher, 3-column live Kanban with `Launch Demo Fleet`, role roster strip, human steering card, timeline/diff filters, and `cpui-test` UI tests |
-| `crates/cpui-agent-runtime` | Agent runtime | Pi-compatible `AgentAdapter` trait, streaming `AgentEvent` protocol, `AdapterRegistry`, `ExecutionControl`, `ScriptedAdapter` (`FailThenRepair` / `DirectPass`), and subprocess `ProcessJsonlAdapter` |
-| `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
+| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 shell with top-bar switcher (`Fleet Board`, `Session Detail`, `Agents`, `AI Shell`, `AI Browser`), multi-project switcher, sidebar filters, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Shell, AI Browser, and `cpui-test` UI tests |
+| `crates/cpui-agent-runtime` | Agent runtime | `AgentAdapter` trait, `AgentEvent` protocol, `prompt` (4-part adaptive brief & `ModelCapabilityTier`), `NativeAgentAdapter` (`LeadAdvisor` / `Deputy`), `CliAgentAdapter`, `ProcessJsonlAdapter`, BYO-Agent `catalog` (detect/probe/install), `AdapterRegistry`, and `ScriptedAdapter` |
+| `crates/cpui-agent-tools` | AI workbench tools | GUI-free pure-Rust **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + native TLS, HTML-to-Reader parser, `@eN` interactive refs, form submission, JSON pretty-print, token-budgeted snapshots) |
+| `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
 | `crates/cpui-agent-workspace` | Workspace | Real Git worktree creation/isolation, diff inspection (`git diff` + intent-to-add), merge/discard lifecycle, and `DemoRepoFixture` (`mini-pricing`) |
-| `crates/cpui-agent-persistence` | Persistence | Backward-compatible atomic local JSON store (`workspace.json`) with `max_concurrency`, role adapter IDs, `depends_on`, and in-flight interruption recovery (including `waiting_for_dependency`) |
+| `crates/cpui-agent-persistence` | Persistence | Backward-compatible atomic local JSON store (`workspace.json`) with `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
 
 ## Quick start
 
 ```bash
-# Run the full test suite (unit, Git worktree, orchestrator, and headless CPUI UI tests)
+# Run the full test suite (unit, Git worktree, tools, orchestrator, and headless CPUI UI tests)
 cargo test --workspace
 
 # Run Clippy checks across all crates and test targets
@@ -58,9 +59,10 @@ cpui-agent/
 │   └── ci.yml              # Format, Clippy, Linux/Windows tests & Xvfb smoke test
 ├── crates/
 │   ├── cpui-agent-app/          # CPUI 0.4.3 desktop shell & headless UI tests
-│   ├── cpui-agent-orchestrator/ # Multi-session coordinator & retry loop
+│   ├── cpui-agent-orchestrator/ # Multi-session coordinator, scheduler & live adapter sync
 │   ├── cpui-agent-persistence/  # Atomic local JSON store & interruption recovery
-│   ├── cpui-agent-runtime/      # Pi-compatible AgentAdapter & ScriptedAdapter
+│   ├── cpui-agent-runtime/      # Adaptive prompts, Native Agent, BYO-Agent catalog & CLI/JSONL adapters
+│   ├── cpui-agent-tools/        # Pure-Rust AI Shell & AI Browser engines
 │   └── cpui-agent-workspace/    # Isolated Git worktrees, diff, merge & demo fixture
 ├── tools/                  # Download & verification scripts (see tools/README.md)
 ├── AGENTS.md               # Engineering guidelines & invariants for coding agents
@@ -110,7 +112,9 @@ Demonstrated end-to-end in the CPUI desktop application with `ScriptedAdapter` a
 - [x] Build the CPUI task workspace, session timeline, and diff review.
 - [x] Build multi-agent Fleet Board, concurrency scheduler, DAG dependencies, human steering, and interrupted session recovery.
 - [x] Implement Pi-compatible subprocess JSONL adapter (`ProcessJsonlAdapter`) and multi-adapter registry.
-- [ ] Connect a live external coding-agent CLI/provider adapter in desktop settings UI.
+- [x] Add BYO-Agent Hub (auto-detect, install, probe, custom registration) with universal `CliAgentAdapter`.
+- [x] Add CPUI Native Agent (`Lead Advisor` / `Deputy`) and reality-driven 4-part capability-adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`).
+- [x] Build integrated pure-Rust AI-designed Shell and AI-designed Browser inside CPUI.
 
 ## References
 

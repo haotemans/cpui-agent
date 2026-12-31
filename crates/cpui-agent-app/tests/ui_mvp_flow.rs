@@ -42,6 +42,21 @@ fn wait_until(
     }
 }
 
+fn scroll_and_click(harness: &mut Harness<CpuiAgentApp>, role: Role, name: &str) {
+    for _ in 0..12 {
+        let el = harness.get(role, name);
+        let y = el.center().1;
+        if y > 760.0 {
+            harness.scroll_at((700.0, 500.0), 0.0, (y - 500.0).clamp(120.0, 600.0));
+        } else if y < 100.0 {
+            harness.scroll_at((700.0, 500.0), 0.0, (y - 300.0).clamp(-600.0, -120.0));
+        } else {
+            break;
+        }
+    }
+    harness.click(role, name);
+}
+
 #[test]
 fn ui_full_mvp_demo_flow_approve_and_merge() {
     let tmp = tempdir().unwrap();
@@ -363,4 +378,271 @@ fn ui_human_request_repair_steering_and_diff_filter() {
             .iter()
             .any(|l| l.contains("test_human_followup_attempt_3"))
     );
+}
+
+#[test]
+fn ui_native_agent_prompt_calibration_and_byo_custom_agent_run() {
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::RadioButton, "Agents");
+    harness.click(Role::Button, "Preview Adaptive Prompt");
+
+    let preview_labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_string))
+        .collect();
+    assert!(
+        preview_labels
+            .iter()
+            .any(|l| l.contains("## Objective") && l.contains("## Observed Reality"))
+    );
+    assert!(
+        !preview_labels
+            .iter()
+            .any(|l| l.to_lowercase().contains("you are "))
+    );
+
+    // Register a custom Python CLI worker and run it alongside Native Agent Lead Advisor.
+    let script = "import pathlib; pathlib.Path('custom_ui.txt').write_text('ok', encoding='utf-8'); print('custom cli done')";
+    harness.app.custom_agent_id = "custom-py".to_string();
+    harness.app.custom_agent_name = "Custom Py Agent".to_string();
+    harness.app.custom_agent_program = cpui_agent_workspace::PYTHON_BIN.to_string();
+    harness.app.custom_agent_args = format!("-c \"{script}\"");
+    harness.app.custom_agent_stdin = true;
+    harness.frame();
+
+    scroll_and_click(&mut harness, Role::Button, "Add Agent");
+    assert!(
+        harness
+            .app
+            .adapter_infos
+            .iter()
+            .any(|a| a.id == "custom-py" && a.display_name == "Custom Py Agent")
+    );
+
+    scroll_and_click(&mut harness, Role::Button, "Test custom-py");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "custom-py probe completed",
+        |h| {
+            h.app
+                .agent_probes
+                .get("custom-py")
+                .is_some_and(|p| p.installed)
+        },
+    );
+
+    // Launch a real task using custom-py Worker + native-agent Lead Advisor Reviewer.
+    harness.app.init_demo_repo().unwrap();
+    harness.app.selected_worker_adapter = "custom-py".to_string();
+    harness.app.selected_reviewer_adapter = "native-agent".to_string();
+    let tid = harness.app.start_task_from_composer().unwrap();
+    wait_until(
+        &mut harness,
+        Duration::from_secs(15),
+        "custom-py + native-agent task awaiting approval",
+        |h| {
+            h.app
+                .tasks
+                .iter()
+                .find(|t| t.id == tid)
+                .is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
+        },
+    );
+    let task = harness.app.tasks.iter().find(|t| t.id == tid).unwrap();
+    assert!(
+        task.review_summary
+            .as_deref()
+            .is_some_and(|s| s.contains("Lead Advisor approved"))
+    );
+}
+
+#[test]
+fn ui_byo_agent_hub_install_command_streams_log() {
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::RadioButton, "Agents");
+    harness.app.custom_agent_id = "inst-demo".to_string();
+    harness.app.custom_agent_name = "Install Demo".to_string();
+    harness.app.custom_agent_program = cpui_agent_workspace::PYTHON_BIN.to_string();
+    harness.app.custom_agent_args = "-c \"print('hi')\"".to_string();
+    harness.app.custom_agent_install_cmd = format!(
+        "{} -c \"print('installed ok')\"",
+        cpui_agent_workspace::PYTHON_BIN
+    );
+    harness.frame();
+
+    scroll_and_click(&mut harness, Role::Button, "Add Agent");
+    scroll_and_click(&mut harness, Role::Button, "Install inst-demo");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "install command finishes and logs output",
+        |h| {
+            h.app.installing_agent_id.is_none()
+                && h.app
+                    .agent_install_logs
+                    .get("inst-demo")
+                    .is_some_and(|lines| lines.iter().any(|l| l.contains("installed ok")))
+        },
+    );
+
+    let labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l.contains("installed ok")));
+}
+
+#[test]
+fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::Button, "Init Demo Repo");
+    harness.click(Role::RadioButton, "AI Shell");
+
+    harness.app.shell_command_input = "echo shell-ui-verified".to_string();
+    harness.frame();
+    harness.click(Role::Button, "Run Command");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "cmd-001 completed",
+        |h| h.app.shell_blocks.len() == 1 && h.app.shell_running_id.is_none(),
+    );
+
+    // Risky command must trigger policy guard instead of executing.
+    harness.app.shell_command_input = "git push --force origin main".to_string();
+    harness.frame();
+    harness.click(Role::Button, "Run Command");
+    assert!(harness.app.shell_pending_approval.is_some());
+    assert!(harness.find(Role::Button, "Approve & Run").is_some());
+    assert_eq!(harness.app.shell_blocks.len(), 1);
+
+    // Inject structured block into task prompt.
+    harness.click(Role::Button, "Prompt cmd-001");
+    assert!(
+        harness
+            .app
+            .task_prompt_input
+            .contains("### AI Shell Block cmd-001")
+    );
+    assert!(harness.app.task_prompt_input.contains("shell-ui-verified"));
+}
+
+#[test]
+fn ui_ai_browser_navigates_local_server_clicks_ref_and_sends_snapshot() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let server = std::thread::spawn(move || {
+        for stream in listener.incoming().take(3) {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let body = match path {
+                "/details" => {
+                    "<html><head><title>Details</title></head><body><h1>Details Page</h1><p>Cap active.</p></body></html>"
+                }
+                _ => {
+                    "<html><head><title>Local Demo</title><script>evil()</script></head><body><h1>Local Demo</h1><p>Pricing service healthy</p><a href=\"/details\">View Details</a></body></html>"
+                }
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let tmp = tempdir().unwrap();
+    let mut harness = make_harness(tmp.path().to_path_buf());
+
+    harness.click(Role::RadioButton, "AI Browser");
+    harness.app.browser_url_input = format!("{base_url}/");
+    harness.frame();
+    harness.click(Role::Button, "Go");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "browser loaded Local Demo",
+        |h| {
+            !h.app.browser_loading
+                && h.app
+                    .browser_page
+                    .as_ref()
+                    .is_some_and(|p| p.title == "Local Demo")
+        },
+    );
+
+    let reader_texts: Vec<String> = harness
+        .all(Role::Heading)
+        .into_iter()
+        .chain(harness.all(Role::Label))
+        .filter_map(|el| el.name().map(str::to_string))
+        .collect();
+    assert!(reader_texts.iter().any(|l| l.contains("Local Demo")));
+    assert!(
+        reader_texts
+            .iter()
+            .any(|l| l.contains("Pricing service healthy"))
+    );
+    assert!(!reader_texts.iter().any(|l| l.contains("evil()")));
+
+    harness.click(Role::Tab, "AI Elements");
+    harness.click(Role::Button, "Open @e1");
+
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "browser navigated to /details",
+        |h| {
+            !h.app.browser_loading
+                && h.app
+                    .browser_page
+                    .as_ref()
+                    .is_some_and(|p| p.final_url.ends_with("/details"))
+        },
+    );
+
+    harness.click(Role::Button, "Back");
+    wait_until(
+        &mut harness,
+        Duration::from_secs(10),
+        "browser navigated back to /",
+        |h| {
+            !h.app.browser_loading
+                && h.app
+                    .browser_page
+                    .as_ref()
+                    .is_some_and(|p| p.title == "Local Demo")
+        },
+    );
+
+    harness.click(Role::Button, "Send Page to Prompt");
+    assert!(harness.app.task_prompt_input.contains("Local Demo"));
+    assert!(harness.app.task_prompt_input.contains("@e1"));
+
+    let _ = server.join();
 }

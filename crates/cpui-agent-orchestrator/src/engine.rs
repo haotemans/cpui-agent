@@ -2,16 +2,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cpui_agent_persistence::{
-    JsonFileStore, PersistedProject, PersistedWorkspace, SCHEMA_VERSION, WorkspaceSettings,
+    JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject,
+    PersistedWorkspace, SCHEMA_VERSION, WorkspaceSettings,
 };
 use cpui_agent_runtime::{
-    AdapterInfo, AdapterRegistry, AgentEvent, AgentRole, AgentTurnRequest, CheckEvidence,
-    ExecutionControl, ReviewOutcome, RuntimeError,
+    AdapterInfo, AdapterRegistry, AgentAdapter, AgentEvent, AgentProfile, AgentRole,
+    AgentTurnRequest, CheckEvidence, ExecutionControl, NativeAgentConfig, ReviewOutcome,
+    RuntimeError,
 };
 use cpui_agent_workspace::{WorkspaceService, WorktreeHandle};
 use thiserror::Error;
@@ -52,6 +54,8 @@ struct WorkspaceMeta {
     projects: Vec<PersistedProject>,
     selected_project_id: Option<String>,
     settings: WorkspaceSettings,
+    agent_profiles: Vec<PersistedAgentProfile>,
+    native_agent: PersistedNativeAgentConfig,
 }
 
 struct SchedulerState {
@@ -76,6 +80,7 @@ type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 struct Inner {
     config: OrchestratorConfig,
+    adapters: RwLock<AdapterRegistry>,
     tasks: Mutex<HashMap<String, TaskRecord>>,
     task_order: Mutex<Vec<String>>,
     controls: Mutex<HashMap<String, ExecutionControl>>,
@@ -114,6 +119,8 @@ impl Orchestrator {
             meta.selected_project_id = ws.selected_project_id;
             meta.settings = ws.settings;
             meta.settings.max_concurrency = limit;
+            meta.agent_profiles = ws.agent_profiles;
+            meta.native_agent = ws.native_agent;
             for pt in ws.tasks {
                 if let Some(num) = pt
                     .id
@@ -130,9 +137,12 @@ impl Orchestrator {
             meta.settings.max_concurrency = limit;
         }
 
+        let adapters = RwLock::new(config.adapters.clone());
+
         Self {
             inner: Arc::new(Inner {
                 config,
+                adapters,
                 tasks: Mutex::new(tasks_map),
                 task_order: Mutex::new(order),
                 controls: Mutex::new(HashMap::new()),
@@ -155,7 +165,85 @@ impl Orchestrator {
     }
 
     pub fn adapter_infos(&self) -> Vec<AdapterInfo> {
-        self.inner.config.adapters.list_infos()
+        self.inner
+            .adapters
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_infos()
+    }
+
+    pub fn sync_native_agent(
+        &self,
+        runtime_config: &NativeAgentConfig,
+        persisted: PersistedNativeAgentConfig,
+    ) {
+        {
+            let mut reg = self
+                .inner
+                .adapters
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.sync_native_agent(runtime_config);
+        }
+        {
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.native_agent = persisted;
+        }
+        self.persist_all();
+    }
+
+    pub fn sync_agent_profiles(
+        &self,
+        runtime_profiles: &[AgentProfile],
+        persisted: Vec<PersistedAgentProfile>,
+    ) {
+        {
+            let mut reg = self
+                .inner
+                .adapters
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.sync_profiles(runtime_profiles);
+        }
+        {
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta.agent_profiles = persisted;
+        }
+        self.persist_all();
+    }
+
+    pub fn register_adapter(&self, adapter: Arc<dyn AgentAdapter>) {
+        self.inner
+            .adapters
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .register(adapter);
+    }
+
+    pub fn remove_adapter(&self, id: &str) -> bool {
+        self.inner
+            .adapters
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+    }
+
+    pub fn agent_profiles(&self) -> Vec<PersistedAgentProfile> {
+        self.inner
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .agent_profiles
+            .clone()
+    }
+
+    pub fn native_agent_config(&self) -> PersistedNativeAgentConfig {
+        self.inner
+            .meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .native_agent
+            .clone()
     }
 
     pub fn max_concurrency(&self) -> usize {
@@ -231,16 +319,17 @@ impl Orchestrator {
             id
         };
 
-        let worker_adapter = self
-            .inner
-            .config
-            .adapters
-            .resolve(req.worker_adapter_id.as_deref());
-        let reviewer_adapter = self
-            .inner
-            .config
-            .adapters
-            .resolve(req.reviewer_adapter_id.as_deref());
+        let (worker_adapter, reviewer_adapter) = {
+            let reg = self
+                .inner
+                .adapters
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            (
+                reg.resolve(req.worker_adapter_id.as_deref()),
+                reg.resolve(req.reviewer_adapter_id.as_deref()),
+            )
+        };
         let worker_adapter_id = worker_adapter.id().to_string();
         let reviewer_adapter_id = reviewer_adapter.id().to_string();
         let depends_on = req
@@ -981,16 +1070,17 @@ impl Orchestrator {
         start_attempt: u32,
         initial_feedback: Option<String>,
     ) -> Result<(), WorkflowError> {
-        let worker_adapter = self
-            .inner
-            .config
-            .adapters
-            .resolve(req.worker_adapter_id.as_deref());
-        let reviewer_adapter = self
-            .inner
-            .config
-            .adapters
-            .resolve(req.reviewer_adapter_id.as_deref());
+        let (worker_adapter, reviewer_adapter) = {
+            let reg = self
+                .inner
+                .adapters
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            (
+                reg.resolve(req.worker_adapter_id.as_deref()),
+                reg.resolve(req.reviewer_adapter_id.as_deref()),
+            )
+        };
 
         let max_attempts = self
             .get_task(task_id)
@@ -1416,6 +1506,8 @@ impl Orchestrator {
             selected_project_id: meta.selected_project_id.clone(),
             tasks,
             settings: meta.settings.clone(),
+            agent_profiles: meta.agent_profiles.clone(),
+            native_agent: meta.native_agent.clone(),
         };
         drop(meta);
         let _ = store.save(&ws);

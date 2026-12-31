@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::Duration;
 
 use cpui::{App, Appearance, Color, IconName, Ui};
@@ -8,8 +11,20 @@ use cpui_agent_orchestrator::{
     FleetSummary, NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy,
     TaskRecord,
 };
-use cpui_agent_persistence::{JsonFileStore, PersistedProject, WorkspaceSettings};
-use cpui_agent_runtime::{AdapterInfo, AdapterRegistry};
+use cpui_agent_persistence::{
+    JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject,
+    WorkspaceSettings,
+};
+use cpui_agent_runtime::{
+    AdapterInfo, AdapterRegistry, AgentProbeStatus, AgentProfile, AgentProtocol,
+    ModelCapabilityTier, NativeAgentConfig, NativeStance, merge_with_builtin_catalog, probe_agent,
+    run_install_command, split_args_template,
+};
+use cpui_agent_tools::{
+    AiElementKind, BrowserAccessPolicy, BrowserPage, HttpMethod, ShellBlock, ShellGuardDecision,
+    ShellPolicyMode, ShellRunOptions, ShellScope, evaluate_shell_policy, execute_shell_command,
+    fetch_page, submit_form_url,
+};
 use cpui_agent_workspace::{
     DemoRepoFixture, GitWorkspaceManager, WorkspaceService, default_demo_check_command,
 };
@@ -20,6 +35,9 @@ use crate::views;
 pub enum ViewMode {
     FleetBoard,
     SessionDetail,
+    Agents,
+    AiShell,
+    AiBrowser,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +73,21 @@ pub const DETAIL_TABS: [(DetailTab, &str); 4] = [
     (DetailTab::Workspace, "Workspace"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserViewTab {
+    Reader,
+    Elements,
+    Snapshot,
+    HeadersRaw,
+}
+
+pub const BROWSER_TABS: [(BrowserViewTab, &str); 4] = [
+    (BrowserViewTab::Reader, "Reader"),
+    (BrowserViewTab::Elements, "AI Elements"),
+    (BrowserViewTab::Snapshot, "AI Snapshot"),
+    (BrowserViewTab::HeadersRaw, "Headers & Raw"),
+];
+
 pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
     (Appearance::System, "System"),
     (Appearance::Light, "Light"),
@@ -66,6 +99,44 @@ pub const CONCURRENCY_OPTIONS: [(usize, &str); 4] = [
     (2, "2 workers"),
     (3, "3 workers"),
     (4, "4 workers"),
+];
+
+pub const STANCE_OPTIONS: [(NativeStance, &str); 2] = [
+    (NativeStance::LeadAdvisor, "Lead Advisor"),
+    (NativeStance::Deputy, "Deputy (Co-Pilot)"),
+];
+
+pub const CAPABILITY_OPTIONS: [(ModelCapabilityTier, &str); 3] = [
+    (
+        ModelCapabilityTier::Frontier,
+        "Frontier (Astra / Low-Constraint)",
+    ),
+    (ModelCapabilityTier::Standard, "Standard (Balanced)"),
+    (ModelCapabilityTier::Guided, "Guided (Structured)"),
+];
+
+pub const PROTOCOL_OPTIONS: [(AgentProtocol, &str); 2] = [
+    (AgentProtocol::CliPrompt, "CLI Prompt"),
+    (AgentProtocol::PiJsonl, "Pi JSONL"),
+];
+
+pub const SHELL_SCOPE_OPTIONS: [(ShellScope, &str); 2] = [
+    (ShellScope::SelectedWorktree, "Selected Worktree"),
+    (ShellScope::ProjectRoot, "Project Root"),
+];
+
+pub const SHELL_POLICY_OPTIONS: [(ShellPolicyMode, &str); 3] = [
+    (ShellPolicyMode::SafeReadOnly, "Safe Read-Only"),
+    (ShellPolicyMode::WorkspaceScoped, "Workspace Scoped"),
+    (ShellPolicyMode::Unrestricted, "Unrestricted"),
+];
+
+pub const HTTP_METHOD_OPTIONS: [(HttpMethod, &str); 2] =
+    [(HttpMethod::Get, "GET"), (HttpMethod::Post, "POST")];
+
+pub const BROWSER_POLICY_OPTIONS: [(BrowserAccessPolicy, &str); 2] = [
+    (BrowserAccessPolicy::AllowWeb, "Allow Web"),
+    (BrowserAccessPolicy::LocalhostOnly, "Localhost Only"),
 ];
 
 #[derive(Debug, Clone)]
@@ -90,11 +161,45 @@ pub struct PendingToast {
     pub is_error: bool,
 }
 
+pub enum WorkbenchEvent {
+    AgentProbeCompleted {
+        id: String,
+        status: AgentProbeStatus,
+    },
+    AgentScanCompleted,
+    AgentInstallChunk {
+        id: String,
+        line: String,
+    },
+    AgentInstallFinished {
+        id: String,
+        exit_code: Result<i32, String>,
+        probe: Option<AgentProbeStatus>,
+    },
+    ShellOutputChunk {
+        block_id: String,
+        line: String,
+        is_stderr: bool,
+    },
+    ShellFinished {
+        block: Box<ShellBlock>,
+    },
+    BrowserLoaded {
+        result: Result<Box<BrowserPage>, String>,
+        push_history: bool,
+    },
+}
+
+type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub struct CpuiAgentApp {
     pub data_dir: PathBuf,
     pub orchestrator: Orchestrator,
     pub workspace_mgr: Arc<GitWorkspaceManager>,
     event_rx: Receiver<OrchestratorEvent>,
+    workbench_tx: Sender<WorkbenchEvent>,
+    workbench_rx: Receiver<WorkbenchEvent>,
+    wake_cb: Option<WakeCallback>,
     waker_registered: bool,
 
     pub projects: Vec<PersistedProject>,
@@ -114,6 +219,52 @@ pub struct CpuiAgentApp {
     pub selected_dependency_task: Option<String>,
     pub max_concurrency: usize,
     pub repair_instruction_input: String,
+
+    // Native Agent & Adaptive Prompt Engine state
+    pub native_agent_config: NativeAgentConfig,
+    pub show_prompt_preview: bool,
+
+    // BYO-Agent Hub state
+    pub agent_profiles: Vec<AgentProfile>,
+    pub agent_probes: HashMap<String, AgentProbeStatus>,
+    pub agent_install_logs: HashMap<String, Vec<String>>,
+    pub installing_agent_id: Option<String>,
+    pub scanning_agents: bool,
+    pub custom_agent_id: String,
+    pub custom_agent_name: String,
+    pub custom_agent_program: String,
+    pub custom_agent_args: String,
+    pub custom_agent_install_cmd: String,
+    pub custom_agent_protocol: AgentProtocol,
+    pub custom_agent_capability: ModelCapabilityTier,
+    pub custom_agent_model_hint: String,
+    pub custom_agent_stdin: bool,
+
+    // AI Shell state
+    pub shell_scope: ShellScope,
+    pub shell_policy: ShellPolicyMode,
+    pub shell_command_input: String,
+    pub shell_blocks: Vec<ShellBlock>,
+    pub shell_next_seq: u64,
+    pub shell_running_id: Option<String>,
+    pub shell_running_command: String,
+    pub shell_running_output: Vec<String>,
+    shell_cancel_flag: Option<Arc<AtomicBool>>,
+    pub shell_pending_approval: Option<(String, String, String)>,
+
+    // AI Browser state
+    pub browser_url_input: String,
+    pub browser_method: HttpMethod,
+    pub browser_post_body: String,
+    pub browser_policy: BrowserAccessPolicy,
+    pub browser_tab: BrowserViewTab,
+    pub browser_search: String,
+    pub browser_loading: bool,
+    pub browser_error: Option<String>,
+    pub browser_page: Option<BrowserPage>,
+    pub browser_history: Vec<String>,
+    pub browser_history_idx: Option<usize>,
+    pub browser_form_values: HashMap<String, String>,
 
     pub repo_path_input: String,
     pub task_title_input: String,
@@ -154,14 +305,25 @@ impl CpuiAgentApp {
             .map(|p| (p.path.clone(), p.default_check_command.clone()))
             .unwrap_or_else(|| (String::new(), default_demo_check_command()));
 
+        let native_agent_config = persisted_to_native(&loaded.native_agent);
+        let saved_profiles: Vec<AgentProfile> = loaded
+            .agent_profiles
+            .iter()
+            .map(persisted_to_profile)
+            .collect();
+        let agent_profiles = merge_with_builtin_catalog(saved_profiles);
+
         let workspace_mgr = Arc::new(GitWorkspaceManager::new());
-        let adapters = AdapterRegistry::default_mvp(config.step_delay);
+        let mut adapters = AdapterRegistry::default_mvp(config.step_delay);
+        adapters.sync_native_agent(&native_agent_config);
+        adapters.sync_profiles(&agent_profiles);
         let adapter_infos = adapters.list_infos();
         let default_adapter_id = adapter_infos
             .first()
             .map(|a| a.id.clone())
             .unwrap_or_else(|| "scripted-mvp".to_string());
         let (event_tx, event_rx) = mpsc::channel();
+        let (workbench_tx, workbench_rx) = mpsc::channel();
 
         let orchestrator = Orchestrator::with_initial_workspace(
             OrchestratorConfig {
@@ -184,6 +346,9 @@ impl CpuiAgentApp {
             orchestrator,
             workspace_mgr,
             event_rx,
+            workbench_tx,
+            workbench_rx,
+            wake_cb: None,
             waker_registered: false,
             projects,
             selected_project_id,
@@ -200,6 +365,44 @@ impl CpuiAgentApp {
             selected_dependency_task: None,
             max_concurrency,
             repair_instruction_input: String::new(),
+            native_agent_config,
+            show_prompt_preview: false,
+            agent_profiles,
+            agent_probes: HashMap::new(),
+            agent_install_logs: HashMap::new(),
+            installing_agent_id: None,
+            scanning_agents: false,
+            custom_agent_id: String::new(),
+            custom_agent_name: String::new(),
+            custom_agent_program: String::new(),
+            custom_agent_args: "-p {prompt}".to_string(),
+            custom_agent_install_cmd: String::new(),
+            custom_agent_protocol: AgentProtocol::CliPrompt,
+            custom_agent_capability: ModelCapabilityTier::Frontier,
+            custom_agent_model_hint: "astra".to_string(),
+            custom_agent_stdin: false,
+            shell_scope: ShellScope::SelectedWorktree,
+            shell_policy: ShellPolicyMode::WorkspaceScoped,
+            shell_command_input: String::new(),
+            shell_blocks: Vec::new(),
+            shell_next_seq: 1,
+            shell_running_id: None,
+            shell_running_command: String::new(),
+            shell_running_output: Vec::new(),
+            shell_cancel_flag: None,
+            shell_pending_approval: None,
+            browser_url_input: "http://127.0.0.1:3000".to_string(),
+            browser_method: HttpMethod::Get,
+            browser_post_body: String::new(),
+            browser_policy: BrowserAccessPolicy::AllowWeb,
+            browser_tab: BrowserViewTab::Reader,
+            browser_search: String::new(),
+            browser_loading: false,
+            browser_error: None,
+            browser_page: None,
+            browser_history: Vec::new(),
+            browser_history_idx: None,
+            browser_form_values: HashMap::new(),
             repo_path_input,
             task_title_input: "Add discount cap and safe split_total validation".to_string(),
             task_prompt_input: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
@@ -245,6 +448,489 @@ impl CpuiAgentApp {
         self.timeline_filter = TimelineFilter::All;
         self.view_mode = ViewMode::SessionDetail;
     }
+
+    // ---- Native Agent & BYO-Agent Hub ----
+
+    pub fn sync_native_to_orchestrator(&self) {
+        let persisted = native_to_persisted(&self.native_agent_config);
+        self.orchestrator
+            .sync_native_agent(&self.native_agent_config, persisted);
+    }
+
+    pub fn refresh_adapter_infos(&mut self) {
+        self.adapter_infos = self.orchestrator.adapter_infos();
+        if !self
+            .adapter_infos
+            .iter()
+            .any(|a| a.id == self.selected_worker_adapter)
+        {
+            self.selected_worker_adapter = "scripted-mvp".to_string();
+        }
+        if !self
+            .adapter_infos
+            .iter()
+            .any(|a| a.id == self.selected_reviewer_adapter)
+        {
+            self.selected_reviewer_adapter = "scripted-mvp".to_string();
+        }
+    }
+
+    pub fn sync_agents_to_orchestrator(&mut self) {
+        let persisted: Vec<PersistedAgentProfile> = self
+            .agent_profiles
+            .iter()
+            .map(profile_to_persisted)
+            .collect();
+        self.orchestrator
+            .sync_agent_profiles(&self.agent_profiles, persisted);
+        self.refresh_adapter_infos();
+    }
+
+    pub fn scan_agents(&mut self) {
+        if self.scanning_agents {
+            return;
+        }
+        self.scanning_agents = true;
+        let profiles = self.agent_profiles.clone();
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            for profile in profiles {
+                let status = probe_agent(&profile);
+                let _ = tx.send(WorkbenchEvent::AgentProbeCompleted {
+                    id: profile.id,
+                    status,
+                });
+                if let Some(cb) = &wake {
+                    cb();
+                }
+            }
+            let _ = tx.send(WorkbenchEvent::AgentScanCompleted);
+            if let Some(cb) = &wake {
+                cb();
+            }
+        });
+    }
+
+    pub fn probe_single_agent(&mut self, id: &str) {
+        let Some(profile) = self.agent_profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let status = probe_agent(&profile);
+            let _ = tx.send(WorkbenchEvent::AgentProbeCompleted {
+                id: profile.id,
+                status,
+            });
+            if let Some(cb) = &wake {
+                cb();
+            }
+        });
+    }
+
+    pub fn install_agent(&mut self, id: &str) {
+        if self.installing_agent_id.is_some() {
+            return;
+        }
+        let Some(profile) = self.agent_profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let cmd = profile.install_command.trim().to_string();
+        if cmd.is_empty() {
+            self.pending_toasts.push(PendingToast {
+                message: format!("Enter an install command for `{id}` first."),
+                is_error: true,
+            });
+            return;
+        }
+
+        self.installing_agent_id = Some(id.to_string());
+        self.agent_install_logs
+            .insert(id.to_string(), vec![format!("$ {cmd}")]);
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let id_clone = profile.id.clone();
+            let res = run_install_command(&cmd, &mut |line| {
+                let _ = tx.send(WorkbenchEvent::AgentInstallChunk {
+                    id: id_clone.clone(),
+                    line: line.to_string(),
+                });
+                if let Some(cb) = &wake {
+                    cb();
+                }
+            })
+            .map_err(|e| e.to_string());
+
+            let probe = if matches!(res, Ok(0)) {
+                Some(probe_agent(&profile))
+            } else {
+                None
+            };
+            let _ = tx.send(WorkbenchEvent::AgentInstallFinished {
+                id: profile.id,
+                exit_code: res,
+                probe,
+            });
+            if let Some(cb) = &wake {
+                cb();
+            }
+        });
+    }
+
+    pub fn toggle_agent_enabled(&mut self, id: &str) {
+        if let Some(profile) = self.agent_profiles.iter_mut().find(|p| p.id == id) {
+            profile.enabled = !profile.enabled;
+            let state = if profile.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            self.pending_toasts.push(PendingToast {
+                message: format!("Agent `{id}` {state}."),
+                is_error: false,
+            });
+            self.sync_agents_to_orchestrator();
+        }
+    }
+
+    pub fn add_custom_agent(&mut self) {
+        let id = self.custom_agent_id.trim().to_string();
+        let program = self.custom_agent_program.trim().to_string();
+        if id.is_empty() || program.is_empty() {
+            self.pending_toasts.push(PendingToast {
+                message: "Custom agent requires both an ID and a program/binary path.".to_string(),
+                is_error: true,
+            });
+            return;
+        }
+        if matches!(
+            id.as_str(),
+            "scripted-mvp" | "scripted-fast" | "native-agent"
+        ) {
+            self.pending_toasts.push(PendingToast {
+                message: format!("ID `{id}` is reserved for a built-in runtime."),
+                is_error: true,
+            });
+            return;
+        }
+        let display_name = if self.custom_agent_name.trim().is_empty() {
+            id.clone()
+        } else {
+            self.custom_agent_name.trim().to_string()
+        };
+        let args_template = split_args_template(&self.custom_agent_args);
+        let profile = AgentProfile {
+            id: id.clone(),
+            display_name,
+            description: "User-registered custom agent CLI.".to_string(),
+            program,
+            args_template,
+            protocol: self.custom_agent_protocol,
+            prompt_via_stdin: self.custom_agent_stdin,
+            install_command: self.custom_agent_install_cmd.trim().to_string(),
+            homepage: String::new(),
+            capability_tier: self.custom_agent_capability,
+            model_hint: self.custom_agent_model_hint.trim().to_string(),
+            enabled: true,
+            builtin_catalog: false,
+        };
+        if let Some(existing) = self.agent_profiles.iter_mut().find(|p| p.id == id) {
+            *existing = profile;
+        } else {
+            self.agent_profiles.push(profile);
+        }
+        self.custom_agent_id.clear();
+        self.custom_agent_name.clear();
+        self.custom_agent_program.clear();
+        self.custom_agent_install_cmd.clear();
+        self.sync_agents_to_orchestrator();
+        self.pending_toasts.push(PendingToast {
+            message: format!("Added and enabled custom agent `{id}`."),
+            is_error: false,
+        });
+    }
+
+    pub fn remove_agent_profile(&mut self, id: &str) {
+        let before = self.agent_profiles.len();
+        self.agent_profiles
+            .retain(|p| p.id != id || p.builtin_catalog);
+        if self.agent_profiles.len() < before {
+            self.agent_probes.remove(id);
+            self.agent_install_logs.remove(id);
+            self.sync_agents_to_orchestrator();
+            self.pending_toasts.push(PendingToast {
+                message: format!("Removed custom agent `{id}`."),
+                is_error: false,
+            });
+        }
+    }
+
+    // ---- AI Shell ----
+
+    pub fn resolved_shell_cwd(&self) -> (PathBuf, String) {
+        if self.shell_scope == ShellScope::SelectedWorktree
+            && let Some(task) = self.selected_task()
+            && let Some(wt) = &task.worktree
+            && wt.worktree_path.exists()
+        {
+            return (
+                wt.worktree_path.clone(),
+                format!("worktree {} ({})", task.id, wt.branch_name),
+            );
+        }
+        if let Some(proj) = self.selected_project() {
+            let p = PathBuf::from(&proj.path);
+            if p.exists() {
+                return (p, format!("project {} ({})", proj.name, proj.base_branch));
+            }
+        }
+        (self.data_dir.clone(), "data dir".to_string())
+    }
+
+    pub fn submit_shell_command(&mut self, bypass_policy: bool) {
+        let command = self.shell_command_input.trim().to_string();
+        if command.is_empty() || self.shell_running_id.is_some() {
+            return;
+        }
+        self.execute_shell_string(command, bypass_policy);
+    }
+
+    pub fn run_shell_preset(&mut self, command: String) {
+        if self.shell_running_id.is_some() {
+            return;
+        }
+        self.shell_command_input = command.clone();
+        self.execute_shell_string(command, false);
+    }
+
+    fn execute_shell_string(&mut self, command: String, bypass_policy: bool) {
+        if !bypass_policy
+            && let ShellGuardDecision::RequireApproval { reason, risk_level } =
+                evaluate_shell_policy(&command, self.shell_policy)
+        {
+            self.shell_pending_approval = Some((command, reason, risk_level));
+            return;
+        }
+        self.shell_pending_approval = None;
+
+        let block_id = format!("cmd-{:03}", self.shell_next_seq);
+        self.shell_next_seq += 1;
+        let (cwd, scope_label) = self.resolved_shell_cwd();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.shell_cancel_flag = Some(Arc::clone(&cancel_flag));
+        self.shell_running_id = Some(block_id.clone());
+        self.shell_running_command = command.clone();
+        self.shell_running_output.clear();
+
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let opts = ShellRunOptions::default();
+            let block = execute_shell_command(
+                &block_id,
+                &command,
+                &cwd,
+                &scope_label,
+                &opts,
+                &cancel_flag,
+                |line, is_stderr| {
+                    let _ = tx.send(WorkbenchEvent::ShellOutputChunk {
+                        block_id: block_id.clone(),
+                        line: line.to_string(),
+                        is_stderr,
+                    });
+                    if let Some(cb) = &wake {
+                        cb();
+                    }
+                },
+            );
+            let _ = tx.send(WorkbenchEvent::ShellFinished {
+                block: Box::new(block),
+            });
+            if let Some(cb) = &wake {
+                cb();
+            }
+        });
+    }
+
+    pub fn approve_pending_shell_command(&mut self) {
+        if let Some((cmd, _, _)) = self.shell_pending_approval.take() {
+            self.shell_command_input = cmd.clone();
+            self.execute_shell_string(cmd, true);
+        }
+    }
+
+    pub fn cancel_shell_command(&mut self) {
+        if let Some(flag) = &self.shell_cancel_flag {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn inject_context_to_prompt(&mut self, text: &str, label: &str) {
+        if !self.task_prompt_input.trim().is_empty() {
+            self.task_prompt_input.push_str("\n\n");
+        }
+        self.task_prompt_input.push_str(text);
+        self.pending_toasts.push(PendingToast {
+            message: format!("Appended {label} to task prompt."),
+            is_error: false,
+        });
+    }
+
+    pub fn inject_context_to_repair(&mut self, text: &str, label: &str) {
+        if !self.repair_instruction_input.trim().is_empty() {
+            self.repair_instruction_input.push_str("\n\n");
+        }
+        self.repair_instruction_input.push_str(text);
+        self.pending_toasts.push(PendingToast {
+            message: format!("Appended {label} to repair instructions."),
+            is_error: false,
+        });
+    }
+
+    // ---- AI Browser ----
+
+    pub fn browser_navigate(&mut self, url: String, push_history: bool) {
+        let method = self.browser_method;
+        let body = if method == HttpMethod::Post {
+            Some(self.browser_post_body.clone())
+        } else {
+            None
+        };
+        let ct = if method == HttpMethod::Post {
+            Some("application/x-www-form-urlencoded".to_string())
+        } else {
+            None
+        };
+        self.browser_submit_request(url, method, body, ct, push_history);
+    }
+
+    pub fn browser_submit_request(
+        &mut self,
+        url: String,
+        method: HttpMethod,
+        body: Option<String>,
+        content_type: Option<String>,
+        push_history: bool,
+    ) {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            self.browser_error = Some("Enter a URL to open.".to_string());
+            return;
+        }
+        self.browser_url_input = trimmed.clone();
+        self.browser_loading = true;
+        self.browser_error = None;
+        let policy = self.browser_policy;
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let res = fetch_page(
+                &trimmed,
+                method,
+                body.as_deref(),
+                content_type.as_deref(),
+                policy,
+            )
+            .map(Box::new)
+            .map_err(|e| e.to_string());
+            let _ = tx.send(WorkbenchEvent::BrowserLoaded {
+                result: res,
+                push_history,
+            });
+            if let Some(cb) = &wake {
+                cb();
+            }
+        });
+    }
+
+    pub fn browser_can_back(&self) -> bool {
+        self.browser_history_idx.is_some_and(|i| i > 0)
+    }
+
+    pub fn browser_can_forward(&self) -> bool {
+        self.browser_history_idx
+            .is_some_and(|i| i + 1 < self.browser_history.len())
+    }
+
+    pub fn browser_back(&mut self) {
+        if let Some(idx) = self.browser_history_idx
+            && idx > 0
+        {
+            let next = idx - 1;
+            self.browser_history_idx = Some(next);
+            let url = self.browser_history[next].clone();
+            self.browser_submit_request(url, HttpMethod::Get, None, None, false);
+        }
+    }
+
+    pub fn browser_forward(&mut self) {
+        if let Some(idx) = self.browser_history_idx
+            && idx + 1 < self.browser_history.len()
+        {
+            let next = idx + 1;
+            self.browser_history_idx = Some(next);
+            let url = self.browser_history[next].clone();
+            self.browser_submit_request(url, HttpMethod::Get, None, None, false);
+        }
+    }
+
+    pub fn browser_reload(&mut self) {
+        let url = self.browser_url_input.clone();
+        self.browser_navigate(url, false);
+    }
+
+    pub fn browser_click_element(&mut self, ref_id: &str) {
+        let target = self
+            .browser_page
+            .as_ref()
+            .and_then(|p| p.elements.iter().find(|e| e.ref_id == ref_id))
+            .and_then(|e| e.href.clone());
+        if let Some(url) = target {
+            self.browser_submit_request(url, HttpMethod::Get, None, None, true);
+        }
+    }
+
+    pub fn browser_submit_form(&mut self, form_ref: &str) {
+        let Some(page) = &self.browser_page else {
+            return;
+        };
+        let Some(form) = page
+            .elements
+            .iter()
+            .find(|e| e.ref_id == form_ref && e.kind == AiElementKind::Form)
+        else {
+            return;
+        };
+        let mut fields = Vec::new();
+        for el in &page.elements {
+            if el.kind == AiElementKind::Input
+                && el.form_ref.as_deref() == Some(form_ref)
+                && let Some(name) = &el.input_name
+            {
+                let key = format!("{form_ref}:{name}");
+                let val = self
+                    .browser_form_values
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_default();
+                fields.push((name.clone(), val));
+            }
+        }
+        match submit_form_url(form, &fields) {
+            Ok((url, method, body, ct)) => {
+                self.browser_submit_request(url, method, body, ct, true);
+            }
+            Err(err) => {
+                self.browser_error = Some(err.to_string());
+            }
+        }
+    }
+
+    // ---- Demo & Task Controls ----
 
     pub fn init_demo_repo(&mut self) -> Result<PersistedProject, String> {
         let demo_dir = self.data_dir.join("demo-repo");
@@ -511,6 +1197,124 @@ impl CpuiAgentApp {
             }
         }
 
+        while let Ok(event) = self.workbench_rx.try_recv() {
+            match event {
+                WorkbenchEvent::AgentProbeCompleted { id, status } => {
+                    self.agent_probes.insert(id, status);
+                }
+                WorkbenchEvent::AgentScanCompleted => {
+                    self.scanning_agents = false;
+                }
+                WorkbenchEvent::AgentInstallChunk { id, line } => {
+                    let logs = self.agent_install_logs.entry(id).or_default();
+                    if logs.len() < 300 {
+                        logs.push(line);
+                    }
+                }
+                WorkbenchEvent::AgentInstallFinished {
+                    id,
+                    exit_code,
+                    probe,
+                } => {
+                    if self.installing_agent_id.as_deref() == Some(id.as_str()) {
+                        self.installing_agent_id = None;
+                    }
+                    let logs = self.agent_install_logs.entry(id.clone()).or_default();
+                    match exit_code {
+                        Ok(0) => {
+                            logs.push("Install finished (exit 0).".to_string());
+                            if let Some(status) = probe {
+                                let installed = status.installed;
+                                self.agent_probes.insert(id.clone(), status);
+                                if installed
+                                    && let Some(p) =
+                                        self.agent_profiles.iter_mut().find(|p| p.id == id)
+                                {
+                                    p.enabled = true;
+                                }
+                                self.sync_agents_to_orchestrator();
+                            }
+                            self.pending_toasts.push(PendingToast {
+                                message: format!("Installed agent `{id}`."),
+                                is_error: false,
+                            });
+                        }
+                        Ok(code) => {
+                            logs.push(format!("Install failed (exit {code})."));
+                            self.pending_toasts.push(PendingToast {
+                                message: format!("Install for `{id}` exited with {code}."),
+                                is_error: true,
+                            });
+                        }
+                        Err(err) => {
+                            logs.push(format!("Install error: {err}"));
+                            self.pending_toasts.push(PendingToast {
+                                message: format!("Install failed for `{id}`: {err}"),
+                                is_error: true,
+                            });
+                        }
+                    }
+                }
+                WorkbenchEvent::ShellOutputChunk {
+                    block_id,
+                    line,
+                    is_stderr,
+                } => {
+                    if self.shell_running_id.as_deref() == Some(block_id.as_str())
+                        && self.shell_running_output.len() < 200
+                    {
+                        if is_stderr {
+                            self.shell_running_output.push(format!("[stderr] {line}"));
+                        } else {
+                            self.shell_running_output.push(line);
+                        }
+                    }
+                }
+                WorkbenchEvent::ShellFinished { block } => {
+                    let block = *block;
+                    if self.shell_running_id.as_deref() == Some(block.id.as_str()) {
+                        self.shell_running_id = None;
+                        self.shell_running_command.clear();
+                        self.shell_running_output.clear();
+                        self.shell_cancel_flag = None;
+                    }
+                    self.shell_blocks.push(block);
+                }
+                WorkbenchEvent::BrowserLoaded {
+                    result,
+                    push_history,
+                } => {
+                    self.browser_loading = false;
+                    match result {
+                        Ok(page) => {
+                            let page = *page;
+                            self.browser_url_input = page.final_url.clone();
+                            self.browser_error = None;
+                            if push_history {
+                                if let Some(idx) = self.browser_history_idx {
+                                    self.browser_history.truncate(idx + 1);
+                                }
+                                let should_push = self
+                                    .browser_history
+                                    .last()
+                                    .is_none_or(|last| last != &page.final_url);
+                                if should_push {
+                                    self.browser_history.push(page.final_url.clone());
+                                }
+                                self.browser_history_idx =
+                                    Some(self.browser_history.len().saturating_sub(1));
+                            }
+                            self.browser_page = Some(page);
+                            self.browser_form_values.clear();
+                        }
+                        Err(err) => {
+                            self.browser_error = Some(err);
+                        }
+                    }
+                }
+            }
+        }
+
         let toasts = std::mem::take(&mut self.pending_toasts);
         for toast in toasts {
             if toast.is_error {
@@ -530,9 +1334,9 @@ impl CpuiAgentApp {
 
         ui.row()
             .w_fill()
-            .px(16)
+            .px(12)
             .py(10)
-            .gap(12)
+            .gap(10)
             .items_center()
             .bg(t.surface)
             .children(|ui| {
@@ -548,7 +1352,12 @@ impl CpuiAgentApp {
                     s.item(ViewMode::FleetBoard, "Fleet Board")
                         .icon(IconName::Layers);
                     s.item(ViewMode::SessionDetail, "Session Detail")
+                        .icon(IconName::FileText);
+                    s.item(ViewMode::Agents, "Agents").icon(IconName::Plug);
+                    s.item(ViewMode::AiShell, "AI Shell")
                         .icon(IconName::Terminal);
+                    s.item(ViewMode::AiBrowser, "AI Browser")
+                        .icon(IconName::Globe);
                 });
                 self.view_mode = mode;
 
@@ -569,7 +1378,7 @@ impl CpuiAgentApp {
                 let mut appearance = self.appearance;
                 if ui
                     .select(&mut appearance, &APPEARANCE_OPTIONS)
-                    .w(108)
+                    .w(104)
                     .small()
                     .changed()
                 {
@@ -586,8 +1395,9 @@ impl App for CpuiAgentApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if !self.waker_registered {
             let waker = ui.waker();
-            self.orchestrator
-                .set_wake_callback(Arc::new(move || waker.wake()));
+            let cb: WakeCallback = Arc::new(move || waker.wake());
+            self.orchestrator.set_wake_callback(Arc::clone(&cb));
+            self.wake_cb = Some(cb);
             self.waker_registered = true;
         }
 
@@ -608,6 +1418,9 @@ impl App for CpuiAgentApp {
                     .second(|ui| match self.view_mode {
                         ViewMode::FleetBoard => views::board::render_board(self, ui),
                         ViewMode::SessionDetail => views::workspace::render_workspace(self, ui),
+                        ViewMode::Agents => views::agents::render_agents(self, ui),
+                        ViewMode::AiShell => views::shell::render_shell(self, ui),
+                        ViewMode::AiBrowser => views::browser::render_browser(self, ui),
                     });
             });
             self.sidebar_width = sidebar_w;
@@ -617,4 +1430,58 @@ impl App for CpuiAgentApp {
 
 pub fn tinted(base: Color, tint: Color, amount: f32) -> Color {
     base.mix(tint, amount)
+}
+
+fn native_to_persisted(cfg: &NativeAgentConfig) -> PersistedNativeAgentConfig {
+    PersistedNativeAgentConfig {
+        stance: cfg.stance.as_str().to_string(),
+        capability_tier: cfg.capability_tier.as_str().to_string(),
+        model_hint: cfg.model_hint.clone(),
+        custom_notes: cfg.custom_notes.clone(),
+    }
+}
+
+fn persisted_to_native(p: &PersistedNativeAgentConfig) -> NativeAgentConfig {
+    NativeAgentConfig {
+        stance: NativeStance::from_persisted(&p.stance),
+        capability_tier: ModelCapabilityTier::from_persisted(&p.capability_tier),
+        model_hint: p.model_hint.clone(),
+        custom_notes: p.custom_notes.clone(),
+    }
+}
+
+fn profile_to_persisted(p: &AgentProfile) -> PersistedAgentProfile {
+    PersistedAgentProfile {
+        id: p.id.clone(),
+        display_name: p.display_name.clone(),
+        description: p.description.clone(),
+        program: p.program.clone(),
+        args_template: p.args_template.clone(),
+        protocol: p.protocol.as_str().to_string(),
+        prompt_via_stdin: p.prompt_via_stdin,
+        install_command: p.install_command.clone(),
+        homepage: p.homepage.clone(),
+        capability_tier: p.capability_tier.as_str().to_string(),
+        model_hint: p.model_hint.clone(),
+        enabled: p.enabled,
+        builtin_catalog: p.builtin_catalog,
+    }
+}
+
+fn persisted_to_profile(p: &PersistedAgentProfile) -> AgentProfile {
+    AgentProfile {
+        id: p.id.clone(),
+        display_name: p.display_name.clone(),
+        description: p.description.clone(),
+        program: p.program.clone(),
+        args_template: p.args_template.clone(),
+        protocol: AgentProtocol::from_persisted(&p.protocol),
+        prompt_via_stdin: p.prompt_via_stdin,
+        install_command: p.install_command.clone(),
+        homepage: p.homepage.clone(),
+        capability_tier: ModelCapabilityTier::from_persisted(&p.capability_tier),
+        model_hint: p.model_hint.clone(),
+        enabled: p.enabled,
+        builtin_catalog: p.builtin_catalog,
+    }
 }

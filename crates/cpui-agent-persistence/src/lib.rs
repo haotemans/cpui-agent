@@ -94,6 +94,68 @@ fn default_max_concurrency() -> usize {
     2
 }
 
+fn default_native_stance() -> String {
+    "lead_advisor".to_string()
+}
+
+fn default_native_tier() -> String {
+    "frontier".to_string()
+}
+
+fn default_native_model_hint() -> String {
+    "astra".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedNativeAgentConfig {
+    #[serde(default = "default_native_stance")]
+    pub stance: String,
+    #[serde(default = "default_native_tier")]
+    pub capability_tier: String,
+    #[serde(default = "default_native_model_hint")]
+    pub model_hint: String,
+    #[serde(default)]
+    pub custom_notes: String,
+}
+
+impl Default for PersistedNativeAgentConfig {
+    fn default() -> Self {
+        Self {
+            stance: default_native_stance(),
+            capability_tier: default_native_tier(),
+            model_hint: default_native_model_hint(),
+            custom_notes: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedAgentProfile {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    pub program: String,
+    #[serde(default)]
+    pub args_template: Vec<String>,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub prompt_via_stdin: bool,
+    #[serde(default)]
+    pub install_command: String,
+    #[serde(default)]
+    pub homepage: String,
+    #[serde(default)]
+    pub capability_tier: String,
+    #[serde(default)]
+    pub model_hint: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin_catalog: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
     pub appearance: String,
@@ -121,6 +183,10 @@ pub struct PersistedWorkspace {
     pub selected_project_id: Option<String>,
     pub tasks: Vec<PersistedTask>,
     pub settings: WorkspaceSettings,
+    #[serde(default)]
+    pub agent_profiles: Vec<PersistedAgentProfile>,
+    #[serde(default)]
+    pub native_agent: PersistedNativeAgentConfig,
 }
 
 impl Default for PersistedWorkspace {
@@ -131,6 +197,8 @@ impl Default for PersistedWorkspace {
             selected_project_id: None,
             tasks: Vec::new(),
             settings: WorkspaceSettings::default(),
+            agent_profiles: Vec::new(),
+            native_agent: PersistedNativeAgentConfig::default(),
         }
     }
 }
@@ -319,6 +387,27 @@ mod tests {
                 step_delay_ms: 150,
                 max_concurrency: 3,
             },
+            agent_profiles: vec![PersistedAgentProfile {
+                id: "custom-cli".to_string(),
+                display_name: "Custom CLI".to_string(),
+                description: "User-installed CLI".to_string(),
+                program: "my-agent".to_string(),
+                args_template: vec!["-p".to_string(), "{prompt}".to_string()],
+                protocol: "cli_prompt".to_string(),
+                prompt_via_stdin: false,
+                install_command: "npm i -g my-agent".to_string(),
+                homepage: String::new(),
+                capability_tier: "frontier".to_string(),
+                model_hint: "astra".to_string(),
+                enabled: true,
+                builtin_catalog: false,
+            }],
+            native_agent: PersistedNativeAgentConfig {
+                stance: "deputy".to_string(),
+                capability_tier: "frontier".to_string(),
+                model_hint: "astra".to_string(),
+                custom_notes: "Keep feedback brief.".to_string(),
+            },
         };
 
         store.save(&ws).unwrap();
@@ -409,5 +498,9 @@ mod tests {
         assert_eq!(loaded.tasks[0].depends_on, None);
         assert_eq!(loaded.tasks[0].worker_adapter_id, "");
         assert_eq!(loaded.tasks[0].reviewer_adapter_id, "");
+        assert!(loaded.agent_profiles.is_empty());
+        assert_eq!(loaded.native_agent.stance, "lead_advisor");
+        assert_eq!(loaded.native_agent.capability_tier, "frontier");
+        assert_eq!(loaded.native_agent.model_hint, "astra");
     }
 }

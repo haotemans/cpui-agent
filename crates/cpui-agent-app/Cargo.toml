@@ -18,6 +18,7 @@ cpui.workspace = true
 cpui-agent-orchestrator = { path = "../cpui-agent-orchestrator" }
 cpui-agent-persistence = { path = "../cpui-agent-persistence" }
 cpui-agent-runtime = { path = "../cpui-agent-runtime" }
+cpui-agent-tools = { path = "../cpui-agent-tools" }
 cpui-agent-workspace = { path = "../cpui-agent-workspace" }
 
 [dev-dependencies]

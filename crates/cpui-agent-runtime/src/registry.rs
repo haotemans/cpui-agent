@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::{AgentProfile, build_adapter_from_profile};
+use crate::native::{NATIVE_AGENT_ID, NativeAgentAdapter, NativeAgentConfig};
 use crate::protocol::AgentAdapter;
 use crate::scripted::ScriptedAdapter;
 
@@ -27,6 +29,9 @@ impl AdapterRegistry {
     pub fn default_mvp(step_delay: Duration) -> Self {
         let mut registry = Self::new(Arc::new(ScriptedAdapter::new(step_delay)));
         registry.register(Arc::new(ScriptedAdapter::direct_pass(step_delay)));
+        registry.register(Arc::new(NativeAgentAdapter::new(
+            NativeAgentConfig::default(),
+        )));
         registry
     }
 
@@ -35,6 +40,29 @@ impl AdapterRegistry {
             *existing = adapter;
         } else {
             self.adapters.push(adapter);
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        if matches!(id, "scripted-mvp" | "scripted-fast" | NATIVE_AGENT_ID) {
+            return false;
+        }
+        let before = self.adapters.len();
+        self.adapters.retain(|a| a.id() != id);
+        self.adapters.len() < before
+    }
+
+    pub fn sync_native_agent(&mut self, config: &NativeAgentConfig) {
+        self.register(Arc::new(NativeAgentAdapter::new(config.clone())));
+    }
+
+    pub fn sync_profiles(&mut self, profiles: &[AgentProfile]) {
+        self.adapters
+            .retain(|a| matches!(a.id(), "scripted-mvp" | "scripted-fast" | NATIVE_AGENT_ID));
+        for profile in profiles {
+            if profile.enabled {
+                self.register(build_adapter_from_profile(profile));
+            }
         }
     }
 
@@ -70,11 +98,13 @@ mod tests {
     fn registry_lists_and_resolves_adapters_with_default_fallback() {
         let reg = AdapterRegistry::default_mvp(Duration::ZERO);
         let infos = reg.list_infos();
-        assert_eq!(infos.len(), 2);
+        assert_eq!(infos.len(), 3);
         assert_eq!(infos[0].id, "scripted-mvp");
         assert_eq!(infos[1].id, "scripted-fast");
+        assert_eq!(infos[2].id, NATIVE_AGENT_ID);
 
         assert_eq!(reg.resolve(Some("scripted-fast")).id(), "scripted-fast");
+        assert_eq!(reg.resolve(Some(NATIVE_AGENT_ID)).id(), NATIVE_AGENT_ID);
         assert_eq!(reg.resolve(Some("missing")).id(), "scripted-mvp");
         assert_eq!(reg.resolve(None).id(), "scripted-mvp");
     }
