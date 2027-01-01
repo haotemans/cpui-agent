@@ -292,7 +292,14 @@ fn ui_open_project_and_send_with_keyboard() {
     ui.key(cpui::Key::Enter);
     ui.type_text("Add tests");
     assert!(ui.app.tasks.is_empty());
+    assert_eq!(ui.app.task_prompt_input, "Apply a discount cap\nAdd tests");
     ui.shortcut(cpui::Shortcut::command(cpui::Key::Enter));
+    assert!(
+        ui.app.selected_task_id.is_some(),
+        "No task submitted. Draft = {:?}, error = {:?}",
+        ui.app.task_prompt_input,
+        ui.app.inline_error.as_ref().map(ToString::to_string)
+    );
     wait_until(
         &mut ui,
         Duration::from_secs(15),

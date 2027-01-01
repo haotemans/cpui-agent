@@ -174,6 +174,35 @@ fn adapter_options(app: &CpuiAgentApp) -> Vec<(String, String)> {
         .collect()
 }
 
+// A multiline CPUI editor claims Enter, including modified Enter. Reserve the send
+// chord before the editor can insert a newline. Never submit from another control.
+fn message_input(
+    ui: &mut Ui<'_>,
+    text: &mut String,
+    label: impl std::fmt::Display,
+    placeholder: impl std::fmt::Display,
+    rows: u32,
+) -> bool {
+    let send = ui.input().preedit.is_empty()
+        && ui
+            .input()
+            .shortcuts
+            .contains(&Shortcut::command(Key::Enter));
+    if send {
+        ui.take_key(Key::Enter);
+    }
+    let field = ui
+        .textarea(text)
+        .aria_label(label)
+        .placeholder(placeholder)
+        .unframed()
+        .multiline(2)
+        .max_rows(rows)
+        .w_fill()
+        .response();
+    send && field.focused()
+}
+
 fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let adapters = adapter_options(app);
@@ -235,17 +264,13 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             .rounded_lg()
             .shadow_sm()
             .children(|ui| {
-                let field = ui
-                    .textarea(&mut app.task_prompt_input)
-                    .placeholder(t!("chat-draft"))
-                    .aria_label(t!("prompt"))
-                    .unframed()
-                    .multiline(2)
-                    .max_rows(5)
-                    .w_fill()
-                    .response();
-                let shortcut =
-                    field.focused() && ui.shortcut_pressed(Shortcut::command(Key::Enter));
+                let shortcut = message_input(
+                    ui,
+                    &mut app.task_prompt_input,
+                    t!("prompt"),
+                    t!("chat-draft"),
+                    5,
+                );
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
                     let settings = ui
                         .button(t!("chat-settings"))
@@ -529,17 +554,13 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     } else {
                         t!("chat-draft-followup")
                     };
-                    let field = ui
-                        .textarea(&mut app.repair_instruction_input)
-                        .aria_label(t!("request-repair"))
-                        .placeholder(hint)
-                        .unframed()
-                        .multiline(2)
-                        .max_rows(4)
-                        .w_fill()
-                        .response();
-                    let shortcut =
-                        field.focused() && ui.shortcut_pressed(Shortcut::command(Key::Enter));
+                    let shortcut = message_input(
+                        ui,
+                        &mut app.repair_instruction_input,
+                        t!("request-repair"),
+                        hint,
+                        4,
+                    );
                     ui.row().w_fill().items_center().gap(6).children(|ui| {
                         if let Some(check) = task.check_runs.last() {
                             if check.passed {

@@ -228,7 +228,6 @@ pub(super) fn render_output(ui: &mut Ui<'_>, body: &str) {
 }
 
 fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
-    let t = ui.theme();
     ui.scroll().fill().p(10).gap(12).children(|ui| {
         if task.check_runs.is_empty() {
             ui.empty(t!("checks-empty"))

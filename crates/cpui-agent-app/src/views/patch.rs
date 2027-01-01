@@ -108,7 +108,8 @@ pub(super) fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: 
                             .bg(background)
                             .children(|ui| {
                                 ui.text(kind).mono().text_sm().text_color(color);
-                                let label = file.path.rsplit('/').next().unwrap_or(&file.path);
+                                let path = display_path(&file.path);
+                                let label = path.rsplit('/').next().unwrap_or(&path);
                                 let name = if label.chars().count() > 23 {
                                     let skip = label.chars().count() - 22;
                                     format!("…{}", label.chars().skip(skip).collect::<String>())
@@ -117,10 +118,10 @@ pub(super) fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: 
                                 };
                                 if ui
                                     .button(name)
-                                    .aria_label(&file.path)
+                                    .aria_label(&path)
                                     .small()
                                     .ghost()
-                                    .tooltip(&file.path)
+                                    .tooltip(&path)
                                     .clicked()
                                 {
                                     *selection = if selected {
@@ -143,8 +144,12 @@ pub(super) fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: 
                 }
             });
         let patch = selected_patch(&diff.unified_diff, selection.as_deref());
+        if patch.is_empty() && selection.is_some() {
+            ui.text(t!("patch-unavailable")).text_sm().muted().w_fill();
+            return;
+        }
         if copy {
-            ui.copy_text(patch.to_owned());
+            ui.copy_text(patch);
         }
         ui.key(("patch", selection.as_deref(), app.raw_diff), |ui| {
             ui.scroll()
@@ -164,21 +169,50 @@ pub(super) fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: 
     });
 }
 
+// Git may quote UTF-8 paths as octal bytes. Keep the original spelling for matching and copying.
+fn display_path(raw: &str) -> String {
+    let Some(quoted) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return raw.to_owned();
+    };
+    let mut decoded = Vec::with_capacity(quoted.len());
+    let mut input = quoted.as_bytes();
+    while let Some((&byte, rest)) = input.split_first() {
+        if let [
+            first @ b'0'..=b'3',
+            second @ b'0'..=b'7',
+            third @ b'0'..=b'7',
+            tail @ ..,
+        ] = rest
+            && byte == b'\\'
+        {
+            decoded.push((first - b'0') * 64 + (second - b'0') * 8 + (third - b'0'));
+            input = tail;
+        } else {
+            decoded.push(byte);
+            input = rest;
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| raw.to_owned())
+}
+
 fn selected_patch<'a>(diff: &'a str, path: Option<&str>) -> &'a str {
     let Some(target) = path else {
         return diff;
     };
-    let old = format!("diff --git a/{target} b/");
-    let new = format!(" b/{target}");
+    let new = if let Some(name) = target.strip_prefix('"') {
+        format!(" \"b/{name}")
+    } else {
+        format!(" b/{target}")
+    };
     let Some((offset, _)) = diff.match_indices("diff --git ").find(|(start, _)| {
         if *start > 0 && !diff[..*start].ends_with('\n') {
             return false;
         }
         let header = diff[*start..].lines().next().unwrap_or_default();
-        header.starts_with(&old) || header.ends_with(&new)
+        header.ends_with(&new)
     }) else {
-        // Unknown Git quoting or custom prefixes. Keep the source visible.
-        return diff;
+        // Do not copy the entire repository patch when the user selected one file.
+        return "";
     };
     let remaining = &diff[offset..];
     let end = remaining
@@ -233,7 +267,14 @@ fn render_lines(ui: &mut Ui<'_>, patch: &str) {
         for (index, line) in patch.lines().enumerate() {
             if let Some(header) = line.strip_prefix("diff --git ") {
                 numbers = None;
-                let path = header.split_once(" b/").map_or(header, |(_, path)| path);
+                let path = if let Some((_, quoted)) = header.split_once(" \"b/") {
+                    display_path(&format!("\"{quoted}"))
+                } else {
+                    header
+                        .split_once(" b/")
+                        .map_or(header, |(_, path)| path)
+                        .to_owned()
+                };
                 ui.key(index, |ui| {
                     ui.row()
                         .w_fill()
@@ -311,6 +352,15 @@ mod tests {
         let mut added = LineNumbers::from_header("@@ -0,0 +1 @@").unwrap();
         assert_eq!(added.advance("+hello"), Some(1));
         assert!(LineNumbers::from_header("@@ malformed @@").is_none());
+    }
+
+    #[test]
+    fn matching_quoted_file_names_preserves_the_source() {
+        let name = r#""\344\270\255.py""#;
+        let patch = "diff --git \"a/\\344\\270\\255.py\" \"b/\\344\\270\\255.py\"\n+test\n";
+        assert_eq!(display_path(name), "中.py");
+        assert_eq!(selected_patch(patch, Some(name)), patch);
+        assert_eq!(selected_patch(patch, Some("wrong")), "");
     }
 
     #[test]

@@ -444,3 +444,7 @@ diff-copy = Copy patch
 check-copy = Copy check output for round { $attempt }
 chat-check-result = { $count } tests passed
 diff-file-all = All
+
+## Patch selection
+
+patch-unavailable = No patch could be matched for this file. Choose All to inspect the complete diff.

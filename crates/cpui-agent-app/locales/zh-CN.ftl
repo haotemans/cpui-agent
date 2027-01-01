@@ -444,3 +444,7 @@ diff-copy = 复制补丁
 check-copy = 复制第 { $attempt } 轮检查输出
 chat-check-result = { $count } 项测试通过
 diff-file-all = 全部
+
+## Patch selection
+
+patch-unavailable = 没有找到这个文件对应的补丁，请选择“全部”查看完整差异。
