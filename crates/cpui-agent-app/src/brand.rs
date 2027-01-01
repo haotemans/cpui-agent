@@ -1,10 +1,8 @@
-//! Desktop identity shared by the window and the CPUI workspace.
+//! Native window identity. The workspace does not repeat the title or icon.
 
 use std::sync::OnceLock;
 
-use cpui::i18n::Message;
 use cpui::{Bitmap, t};
-use cpui_agent_orchestrator::TaskStatus;
 
 pub fn title() -> String {
     t!("app-title").to_string()
@@ -15,42 +13,6 @@ pub fn icon() -> &'static Bitmap {
     ICON.get_or_init(|| {
         Bitmap::from_png(include_bytes!("../assets/icon.png")).expect("valid Yi icon")
     })
-}
-
-/// Keep the desktop mark upright. In a conversation each active agent brings
-/// its fish to the right, with the same center and no idle animation.
-pub(crate) fn toolbar_icon(status: Option<&TaskStatus>) -> (&'static Bitmap, Message<'static>) {
-    static WORKER: OnceLock<Bitmap> = OnceLock::new();
-    static REVIEWER: OnceLock<Bitmap> = OnceLock::new();
-    match status {
-        Some(TaskStatus::WorkerRunning { .. }) => {
-            (WORKER.get_or_init(|| quarter_turn(true)), t!("mark-worker"))
-        }
-        Some(TaskStatus::ReviewerRunning { .. }) => (
-            REVIEWER.get_or_init(|| quarter_turn(false)),
-            t!("mark-reviewer"),
-        ),
-        _ => (icon(), t!("mark-rest")),
-    }
-}
-
-// Rotate whole pixels so the fine outer rim stays sharp. Cache both directions.
-fn quarter_turn(clockwise: bool) -> Bitmap {
-    let original = icon();
-    let (w, h) = original.size();
-    let pixels = original.rgba().as_chunks::<4>().0;
-    let mut rotated = Vec::with_capacity(original.rgba().len());
-    for y in 0..w {
-        for x in 0..h {
-            let index = if clockwise {
-                (h - 1 - x) * w + y
-            } else {
-                x * w + (w - 1 - y)
-            };
-            rotated.extend_from_slice(&pixels[index as usize]);
-        }
-    }
-    Bitmap::from_rgba(h, w, rotated).expect("rotation preserves pixel count")
 }
 
 #[cfg(test)]
@@ -98,32 +60,6 @@ mod tests {
             if size == 256 {
                 assert!(icon() == &image);
             }
-        }
-    }
-
-    #[test]
-    fn handoff_rotates_the_same_two_fish_around_one_center() {
-        let (worker, _) = toolbar_icon(Some(&TaskStatus::WorkerRunning { attempt: 1 }));
-        let (reviewer, _) = toolbar_icon(Some(&TaskStatus::ReviewerRunning { attempt: 1 }));
-        assert_ne!(worker, icon());
-        assert_ne!(worker, reviewer);
-        // The worker brings the white fish to the right, the reviewer the black fish.
-        let right = 128 * 256 + 208;
-        assert!(worker.rgba()[right * 4] > 220);
-        assert!(reviewer.rgba()[right * 4] < 35);
-        assert!(
-            worker.rgba().as_chunks::<4>().0.iter().rev().eq(reviewer
-                .rgba()
-                .as_chunks::<4>()
-                .0
-                .iter())
-        );
-        for status in [
-            None,
-            Some(&TaskStatus::AwaitingApproval),
-            Some(&TaskStatus::Cancelled),
-        ] {
-            assert!(std::ptr::eq(toolbar_icon(status).0, icon()));
         }
     }
 }

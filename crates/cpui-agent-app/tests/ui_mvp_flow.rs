@@ -318,6 +318,29 @@ fn ui_open_project_and_send_with_keyboard() {
 }
 
 #[test]
+fn ui_navigation_follows_sidebar_toggle_without_a_second_title_or_icon() {
+    let tmp = tempdir().unwrap();
+    let mut ui = make_harness(tmp.path().to_path_buf());
+    for (width, height) in [(1280, 820), (860, 580)] {
+        ui.resize(width, height);
+        for mode in ["Fleet Board", "Agents", "AI Browser", "Chat"] {
+            ui.click(Role::RadioButton, mode);
+            let toggle = ui.get(Role::Button, "Toggle projects and chats").rect();
+            let chat = ui.get(Role::RadioButton, "Chat").rect();
+            // The only space between these controls is the toolbar gap and segment inset.
+            let gap = chat.x - (toggle.x + toggle.w);
+            assert!((0.0..24.0).contains(&gap), "unexpected toolbar gap: {gap}");
+            assert!(ui.find(Role::Label, "Yi").is_none());
+            assert!(ui.all(Role::Image).is_empty());
+        }
+        assert!(
+            ui.find(Role::Label, "What would you like to build?")
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn ui_project_chats_keep_independent_drafts() {
     let tmp = tempdir().unwrap();
     let mut ui = make_harness(tmp.path().to_path_buf());

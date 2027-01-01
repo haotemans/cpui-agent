@@ -1,9 +1,6 @@
 ## Navigation
 
 app-title = 易
-mark-rest = 易 · 阴阳相生
-mark-worker = 当前会话 · 执行者正在处理任务
-mark-reviewer = 当前会话 · 审查者正在检查改动
 switch-language = English
 nav-board = 任务看板
 nav-agents = 智能体

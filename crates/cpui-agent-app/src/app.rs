@@ -1575,13 +1575,6 @@ impl CpuiAgentApp {
                         self.inspector_open = false;
                     }
                 }
-                let status = self
-                    .selected_task()
-                    .filter(|_| self.view_mode == ViewMode::SessionDetail)
-                    .map(|task| &task.status);
-                let (mark, label) = brand::toolbar_icon(status);
-                ui.image(mark).size(24, 24).alt(&label).tooltip(label);
-                ui.text(t!("app-title")).font_semibold().text_size(16);
                 let mut mode = self.view_mode;
                 ui.segmented(&mut mode).small().children(|s| {
                     s.item(ViewMode::SessionDetail, t!("thread-home"))
