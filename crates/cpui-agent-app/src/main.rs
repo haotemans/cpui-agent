@@ -30,6 +30,7 @@ fn main() -> Result<(), cpui::Error> {
     let options = Options::new("CPUI Agent")
         .size(1280, 820)
         .min_size(860, 580)
+        .centered()
         .themes(light, dark);
 
     let app = CpuiAgentApp::new(config);

@@ -200,7 +200,7 @@ pub struct CpuiAgentApp {
     workbench_tx: Sender<WorkbenchEvent>,
     workbench_rx: Receiver<WorkbenchEvent>,
     wake_cb: Option<WakeCallback>,
-    waker_registered: bool,
+    window_initialized: bool,
 
     pub projects: Vec<PersistedProject>,
     pub selected_project_id: Option<String>,
@@ -352,7 +352,7 @@ impl CpuiAgentApp {
             workbench_tx,
             workbench_rx,
             wake_cb: None,
-            waker_registered: false,
+            window_initialized: false,
             projects,
             selected_project_id,
             tasks,
@@ -1385,9 +1385,18 @@ impl CpuiAgentApp {
                     s.item(ViewMode::AiShell, t!("nav-shell"))
                         .icon(IconName::Terminal);
                     s.item(ViewMode::AiBrowser, t!("nav-browser"))
-                        .icon(IconName::Globe);
+                        .icon(IconName::Compass);
                 });
                 self.view_mode = mode;
+                if ui
+                    .button(t!("switch-language"))
+                    .icon(IconName::Globe)
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    self.switch_language(ui);
+                }
 
                 ui.spacer();
 
@@ -1415,15 +1424,6 @@ impl CpuiAgentApp {
                     ui.set_appearance(appearance);
                     self.sync_meta();
                 }
-                if ui
-                    .button(t!("switch-language"))
-                    .icon(IconName::Globe)
-                    .outline()
-                    .small()
-                    .clicked()
-                {
-                    self.switch_language(ui);
-                }
             });
         ui.separator();
     }
@@ -1431,12 +1431,28 @@ impl CpuiAgentApp {
 
 impl App for CpuiAgentApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if !self.waker_registered {
+        if !self.window_initialized {
+            // Match Options::centered on the primary screen. Leave room for the native frame
+            // and title bar on smaller displays, then respect all subsequent user resizes.
+            let screens = ui.monitors();
+            if !ui.window_maximized()
+                && let Some(screen) = screens
+                    .iter()
+                    .find(|m| m.primary)
+                    .or_else(|| screens.first())
+            {
+                let area = screen.work_area;
+                let (width, height) = ui.window_size();
+                let available = (area.w - 32.0, area.h - 56.0);
+                if width > available.0 || height > available.1 {
+                    ui.set_window_size(width.min(available.0), height.min(available.1));
+                }
+            }
             let waker = ui.waker();
             let cb: WakeCallback = Arc::new(move || waker.wake());
             self.orchestrator.set_wake_callback(Arc::clone(&cb));
             self.wake_cb = Some(cb);
-            self.waker_registered = true;
+            self.window_initialized = true;
         }
 
         self.drain_events(ui);
