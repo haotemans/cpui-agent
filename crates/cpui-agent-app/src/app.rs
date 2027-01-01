@@ -6,13 +6,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use cpui::{App, Appearance, Color, IconName, Ui};
+use cpui::i18n::Message;
+use cpui::{App, Appearance, Color, IconName, Ui, t};
 use cpui_agent_orchestrator::{
     FleetSummary, NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy,
     TaskRecord,
 };
 use cpui_agent_persistence::{
-    JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject,
+    JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject, UiLanguage,
     WorkspaceSettings,
 };
 use cpui_agent_runtime::{
@@ -21,14 +22,16 @@ use cpui_agent_runtime::{
     run_install_command, split_args_template,
 };
 use cpui_agent_tools::{
-    AiElementKind, BrowserAccessPolicy, BrowserPage, HttpMethod, ShellBlock, ShellGuardDecision,
-    ShellPolicyMode, ShellRunOptions, ShellScope, evaluate_shell_policy, execute_shell_command,
-    fetch_page, submit_form_url,
+    AiElementKind, BrowserAccessPolicy, BrowserError, BrowserPage, HttpMethod, ShellBlock,
+    ShellGuardDecision, ShellPolicyMode, ShellRunOptions, ShellScope, evaluate_shell_policy,
+    execute_shell_command, fetch_page, submit_form_url,
 };
 use cpui_agent_workspace::{
-    DemoRepoFixture, GitWorkspaceManager, WorkspaceService, default_demo_check_command,
+    DemoRepoFixture, GitWorkspaceManager, WorkspaceError, WorkspaceService,
+    default_demo_check_command,
 };
 
+use crate::i18n::{self, choices};
 use crate::views;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,10 +70,10 @@ pub enum DetailTab {
 }
 
 pub const DETAIL_TABS: [(DetailTab, &str); 4] = [
-    (DetailTab::Timeline, "Timeline"),
-    (DetailTab::DiffReview, "Diff Review"),
-    (DetailTab::Checks, "Checks"),
-    (DetailTab::Workspace, "Workspace"),
+    (DetailTab::Timeline, "timeline"),
+    (DetailTab::DiffReview, "diff-review"),
+    (DetailTab::Checks, "checks"),
+    (DetailTab::Workspace, "workspace"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,61 +85,58 @@ pub enum BrowserViewTab {
 }
 
 pub const BROWSER_TABS: [(BrowserViewTab, &str); 4] = [
-    (BrowserViewTab::Reader, "Reader"),
-    (BrowserViewTab::Elements, "AI Elements"),
-    (BrowserViewTab::Snapshot, "AI Snapshot"),
-    (BrowserViewTab::HeadersRaw, "Headers & Raw"),
+    (BrowserViewTab::Reader, "reader"),
+    (BrowserViewTab::Elements, "elements"),
+    (BrowserViewTab::Snapshot, "snapshot"),
+    (BrowserViewTab::HeadersRaw, "headers-raw"),
 ];
 
 pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
-    (Appearance::System, "System"),
-    (Appearance::Light, "Light"),
-    (Appearance::Dark, "Dark"),
+    (Appearance::System, "theme-system"),
+    (Appearance::Light, "theme-light"),
+    (Appearance::Dark, "theme-dark"),
 ];
 
 pub const CONCURRENCY_OPTIONS: [(usize, &str); 4] = [
-    (1, "1 worker"),
-    (2, "2 workers"),
-    (3, "3 workers"),
-    (4, "4 workers"),
+    (1, "workers-one"),
+    (2, "workers-two"),
+    (3, "workers-three"),
+    (4, "workers-four"),
 ];
 
 pub const STANCE_OPTIONS: [(NativeStance, &str); 2] = [
-    (NativeStance::LeadAdvisor, "Lead Advisor"),
-    (NativeStance::Deputy, "Deputy (Co-Pilot)"),
+    (NativeStance::LeadAdvisor, "stance-advisor"),
+    (NativeStance::Deputy, "stance-deputy"),
 ];
 
 pub const CAPABILITY_OPTIONS: [(ModelCapabilityTier, &str); 3] = [
-    (
-        ModelCapabilityTier::Frontier,
-        "Frontier (Astra / Low-Constraint)",
-    ),
-    (ModelCapabilityTier::Standard, "Standard (Balanced)"),
-    (ModelCapabilityTier::Guided, "Guided (Structured)"),
+    (ModelCapabilityTier::Frontier, "tier-frontier"),
+    (ModelCapabilityTier::Standard, "tier-standard"),
+    (ModelCapabilityTier::Guided, "tier-guided"),
 ];
 
 pub const PROTOCOL_OPTIONS: [(AgentProtocol, &str); 2] = [
-    (AgentProtocol::CliPrompt, "CLI Prompt"),
-    (AgentProtocol::PiJsonl, "Pi JSONL"),
+    (AgentProtocol::CliPrompt, "protocol-cli"),
+    (AgentProtocol::PiJsonl, "protocol-pi"),
 ];
 
 pub const SHELL_SCOPE_OPTIONS: [(ShellScope, &str); 2] = [
-    (ShellScope::SelectedWorktree, "Selected Worktree"),
-    (ShellScope::ProjectRoot, "Project Root"),
+    (ShellScope::SelectedWorktree, "scope-worktree"),
+    (ShellScope::ProjectRoot, "scope-root"),
 ];
 
 pub const SHELL_POLICY_OPTIONS: [(ShellPolicyMode, &str); 3] = [
-    (ShellPolicyMode::SafeReadOnly, "Safe Read-Only"),
-    (ShellPolicyMode::WorkspaceScoped, "Workspace Scoped"),
-    (ShellPolicyMode::Unrestricted, "Unrestricted"),
+    (ShellPolicyMode::SafeReadOnly, "policy-safe"),
+    (ShellPolicyMode::WorkspaceScoped, "policy-workspace"),
+    (ShellPolicyMode::Unrestricted, "policy-unrestricted"),
 ];
 
 pub const HTTP_METHOD_OPTIONS: [(HttpMethod, &str); 2] =
     [(HttpMethod::Get, "GET"), (HttpMethod::Post, "POST")];
 
 pub const BROWSER_POLICY_OPTIONS: [(BrowserAccessPolicy, &str); 2] = [
-    (BrowserAccessPolicy::AllowWeb, "Allow Web"),
-    (BrowserAccessPolicy::LocalhostOnly, "Localhost Only"),
+    (BrowserAccessPolicy::AllowWeb, "browser-web"),
+    (BrowserAccessPolicy::LocalhostOnly, "browser-local"),
 ];
 
 #[derive(Debug, Clone)]
@@ -185,7 +185,7 @@ pub enum WorkbenchEvent {
         block: Box<ShellBlock>,
     },
     BrowserLoaded {
-        result: Result<Box<BrowserPage>, String>,
+        result: Result<Box<BrowserPage>, BrowserError>,
         push_history: bool,
     },
 }
@@ -200,7 +200,7 @@ pub struct CpuiAgentApp {
     workbench_tx: Sender<WorkbenchEvent>,
     workbench_rx: Receiver<WorkbenchEvent>,
     wake_cb: Option<WakeCallback>,
-    waker_registered: bool,
+    window_initialized: bool,
 
     pub projects: Vec<PersistedProject>,
     pub selected_project_id: Option<String>,
@@ -260,7 +260,7 @@ pub struct CpuiAgentApp {
     pub browser_tab: BrowserViewTab,
     pub browser_search: String,
     pub browser_loading: bool,
-    pub browser_error: Option<String>,
+    pub browser_error: Option<BrowserError>,
     pub browser_page: Option<BrowserPage>,
     pub browser_history: Vec<String>,
     pub browser_history_idx: Option<usize>,
@@ -273,10 +273,11 @@ pub struct CpuiAgentApp {
 
     pub active_tab: DetailTab,
     pub sidebar_width: f32,
+    pub language: UiLanguage,
     pub appearance: Appearance,
     pub step_delay_ms: u64,
 
-    pub inline_error: Option<String>,
+    pub inline_error: Option<Message<'static>>,
     pub pending_toasts: Vec<PendingToast>,
 }
 
@@ -287,6 +288,8 @@ impl CpuiAgentApp {
         let store = Arc::new(JsonFileStore::new(store_path));
         let loaded = store.load().unwrap_or_default();
 
+        let language = loaded.settings.language;
+        i18n::initialize(language);
         let appearance = match loaded.settings.appearance.as_str() {
             "light" => Appearance::Light,
             "dark" => Appearance::Dark,
@@ -349,7 +352,7 @@ impl CpuiAgentApp {
             workbench_tx,
             workbench_rx,
             wake_cb: None,
-            waker_registered: false,
+            window_initialized: false,
             projects,
             selected_project_id,
             tasks,
@@ -404,11 +407,12 @@ impl CpuiAgentApp {
             browser_history_idx: None,
             browser_form_values: HashMap::new(),
             repo_path_input,
-            task_title_input: "Add discount cap and safe split_total validation".to_string(),
-            task_prompt_input: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
+            task_title_input: t!("demo-title").to_string(),
+            task_prompt_input: t!("demo-prompt").to_string(),
             check_command_input,
             active_tab: DetailTab::Timeline,
             sidebar_width,
+            language,
             appearance,
             step_delay_ms,
             inline_error: None,
@@ -540,7 +544,7 @@ impl CpuiAgentApp {
         let cmd = profile.install_command.trim().to_string();
         if cmd.is_empty() {
             self.pending_toasts.push(PendingToast {
-                message: format!("Enter an install command for `{id}` first."),
+                message: t!("install-required", id = id).to_string(),
                 is_error: true,
             });
             return;
@@ -583,13 +587,13 @@ impl CpuiAgentApp {
     pub fn toggle_agent_enabled(&mut self, id: &str) {
         if let Some(profile) = self.agent_profiles.iter_mut().find(|p| p.id == id) {
             profile.enabled = !profile.enabled;
-            let state = if profile.enabled {
-                "enabled"
+            let message = if profile.enabled {
+                t!("agent-enabled", id = id)
             } else {
-                "disabled"
+                t!("agent-disabled", id = id)
             };
             self.pending_toasts.push(PendingToast {
-                message: format!("Agent `{id}` {state}."),
+                message: message.to_string(),
                 is_error: false,
             });
             self.sync_agents_to_orchestrator();
@@ -601,7 +605,7 @@ impl CpuiAgentApp {
         let program = self.custom_agent_program.trim().to_string();
         if id.is_empty() || program.is_empty() {
             self.pending_toasts.push(PendingToast {
-                message: "Custom agent requires both an ID and a program/binary path.".to_string(),
+                message: t!("agent-required").to_string(),
                 is_error: true,
             });
             return;
@@ -611,7 +615,7 @@ impl CpuiAgentApp {
             "scripted-mvp" | "scripted-fast" | "native-agent"
         ) {
             self.pending_toasts.push(PendingToast {
-                message: format!("ID `{id}` is reserved for a built-in runtime."),
+                message: t!("agent-reserved", id = &id).to_string(),
                 is_error: true,
             });
             return;
@@ -648,7 +652,7 @@ impl CpuiAgentApp {
         self.custom_agent_install_cmd.clear();
         self.sync_agents_to_orchestrator();
         self.pending_toasts.push(PendingToast {
-            message: format!("Added and enabled custom agent `{id}`."),
+            message: t!("agent-added", id = &id).to_string(),
             is_error: false,
         });
     }
@@ -662,7 +666,7 @@ impl CpuiAgentApp {
             self.agent_install_logs.remove(id);
             self.sync_agents_to_orchestrator();
             self.pending_toasts.push(PendingToast {
-                message: format!("Removed custom agent `{id}`."),
+                message: t!("agent-removed", id = id).to_string(),
                 is_error: false,
             });
         }
@@ -678,16 +682,19 @@ impl CpuiAgentApp {
         {
             return (
                 wt.worktree_path.clone(),
-                format!("worktree {} ({})", task.id, wt.branch_name),
+                t!("cwd-worktree", id = &task.id, branch = &wt.branch_name).to_string(),
             );
         }
         if let Some(proj) = self.selected_project() {
             let p = PathBuf::from(&proj.path);
             if p.exists() {
-                return (p, format!("project {} ({})", proj.name, proj.base_branch));
+                return (
+                    p,
+                    t!("cwd-project", name = &proj.name, branch = &proj.base_branch).to_string(),
+                );
             }
         }
-        (self.data_dir.clone(), "data dir".to_string())
+        (self.data_dir.clone(), t!("cwd-data").to_string())
     }
 
     pub fn submit_shell_command(&mut self, bypass_policy: bool) {
@@ -775,7 +782,7 @@ impl CpuiAgentApp {
         }
         self.task_prompt_input.push_str(text);
         self.pending_toasts.push(PendingToast {
-            message: format!("Appended {label} to task prompt."),
+            message: t!("context-prompt", label = label).to_string(),
             is_error: false,
         });
     }
@@ -786,7 +793,7 @@ impl CpuiAgentApp {
         }
         self.repair_instruction_input.push_str(text);
         self.pending_toasts.push(PendingToast {
-            message: format!("Appended {label} to repair instructions."),
+            message: t!("context-repair", label = label).to_string(),
             is_error: false,
         });
     }
@@ -818,7 +825,7 @@ impl CpuiAgentApp {
     ) {
         let trimmed = url.trim().to_string();
         if trimmed.is_empty() {
-            self.browser_error = Some("Enter a URL to open.".to_string());
+            self.browser_error = Some(BrowserError::InvalidUrl("URL is empty".to_string()));
             return;
         }
         self.browser_url_input = trimmed.clone();
@@ -835,8 +842,7 @@ impl CpuiAgentApp {
                 content_type.as_deref(),
                 policy,
             )
-            .map(Box::new)
-            .map_err(|e| e.to_string());
+            .map(Box::new);
             let _ = tx.send(WorkbenchEvent::BrowserLoaded {
                 result: res,
                 push_history,
@@ -925,20 +931,24 @@ impl CpuiAgentApp {
                 self.browser_submit_request(url, method, body, ct, true);
             }
             Err(err) => {
-                self.browser_error = Some(err.to_string());
+                self.browser_error = Some(err);
             }
         }
     }
 
     // ---- Demo & Task Controls ----
 
+    // Resolve the sidebar alert at draw time so switching languages also updates an open error.
+    fn show_inline_error(&mut self, message: Message<'static>) -> String {
+        let detail = message.to_string();
+        self.inline_error = Some(message);
+        detail
+    }
+
     pub fn init_demo_repo(&mut self) -> Result<PersistedProject, String> {
         let demo_dir = self.data_dir.join("demo-repo");
-        let demo = DemoRepoFixture::create_or_reset(&demo_dir).map_err(|e| {
-            let msg = format!("Failed to create demo repo: {e}");
-            self.inline_error = Some(msg.clone());
-            msg
-        })?;
+        let demo = DemoRepoFixture::create_or_reset(&demo_dir)
+            .map_err(|e| self.show_inline_error(t!("demo-failed", error = e.to_string())))?;
 
         let project = PersistedProject {
             id: "demo-mini-pricing".to_string(),
@@ -953,13 +963,13 @@ impl CpuiAgentApp {
         self.projects.insert(0, project.clone());
         self.selected_project_id = Some(project.id.clone());
         self.repo_path_input = project.path.clone();
-        self.task_title_input = demo.default_task_title;
-        self.task_prompt_input = demo.default_task_prompt;
+        self.task_title_input = t!("demo-title").to_string();
+        self.task_prompt_input = t!("demo-prompt").to_string();
         self.check_command_input = demo.default_check_command;
         self.inline_error = None;
         self.sync_meta();
         self.pending_toasts.push(PendingToast {
-            message: format!("Initialized demo repo at {}", project.path),
+            message: t!("demo-created", path = &project.path).to_string(),
             is_error: false,
         });
         Ok(project)
@@ -968,7 +978,7 @@ impl CpuiAgentApp {
     pub fn open_repo_from_input(&mut self) {
         let raw = self.repo_path_input.trim().to_string();
         if raw.is_empty() {
-            self.inline_error = Some("Enter a local Git repository path first.".to_string());
+            self.inline_error = Some(t!("repo-required"));
             return;
         }
         let path = Path::new(&raw);
@@ -1000,30 +1010,33 @@ impl CpuiAgentApp {
                 self.inline_error = None;
                 self.sync_meta();
                 self.pending_toasts.push(PendingToast {
-                    message: format!(
-                        "Opened repository `{}` on `{}`",
-                        project.name, project.base_branch
-                    ),
+                    message: t!(
+                        "repo-opened",
+                        name = &project.name,
+                        branch = &project.base_branch
+                    )
+                    .to_string(),
                     is_error: false,
                 });
             }
             Err(err) => {
-                self.inline_error = Some(err.to_string());
+                self.inline_error = Some(match err {
+                    WorkspaceError::InvalidRepository(path) => {
+                        t!("repo-invalid", path = path)
+                    }
+                    other => t!("workspace-error", error = other.to_string()),
+                });
             }
         }
     }
 
     pub fn start_task_from_composer(&mut self) -> Result<String, String> {
         let Some(project) = self.selected_project().cloned() else {
-            let msg = "Open a repository or initialize the demo repo first.".to_string();
-            self.inline_error = Some(msg.clone());
-            return Err(msg);
+            return Err(self.show_inline_error(t!("open-project-first")));
         };
         let title = self.task_title_input.trim().to_string();
         if title.is_empty() {
-            let msg = "Enter a task title.".to_string();
-            self.inline_error = Some(msg.clone());
-            return Err(msg);
+            return Err(self.show_inline_error(t!("title-required")));
         }
         let check_command = if self.check_command_input.trim().is_empty() {
             project.default_check_command.clone()
@@ -1049,11 +1062,7 @@ impl CpuiAgentApp {
                 reviewer_adapter_id: Some(self.selected_reviewer_adapter.clone()),
                 depends_on: self.selected_dependency_task.clone(),
             })
-            .map_err(|e| {
-                let msg = e.to_string();
-                self.inline_error = Some(msg.clone());
-                msg
-            })?;
+            .map_err(|e| self.show_inline_error(i18n::task_error_message(e)))?;
 
         self.selected_task_id = Some(task_id.clone());
         self.active_tab = DetailTab::Timeline;
@@ -1089,14 +1098,14 @@ impl CpuiAgentApp {
                 project_id: project.id.clone(),
                 repo_path: base_repo.clone(),
                 base_branch: project.base_branch.clone(),
-                title: "Add discount cap and safe split_total validation".to_string(),
-                prompt: "Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.".to_string(),
+                title: t!("demo-title").to_string(),
+                prompt: t!("demo-prompt").to_string(),
                 check_command: check_cmd.clone(),
                 worker_adapter_id: Some("scripted-mvp".to_string()),
                 reviewer_adapter_id: Some("scripted-mvp".to_string()),
                 depends_on: None,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(i18n::task_error)?;
 
         let id2 = self
             .orchestrator
@@ -1104,16 +1113,14 @@ impl CpuiAgentApp {
                 project_id: project.id.clone(),
                 repo_path: base_repo.clone(),
                 base_branch: project.base_branch.clone(),
-                title: "Add receipt formatter module and tests".to_string(),
-                prompt:
-                    "Create receipt.py formatting totals and split shares with unittest coverage."
-                        .to_string(),
+                title: t!("demo-receipt-title").to_string(),
+                prompt: t!("demo-receipt-prompt").to_string(),
                 check_command: check_cmd.clone(),
                 worker_adapter_id: Some("scripted-fast".to_string()),
                 reviewer_adapter_id: Some("scripted-mvp".to_string()),
                 depends_on: None,
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(i18n::task_error)?;
 
         let id3 = self
             .orchestrator
@@ -1121,22 +1128,20 @@ impl CpuiAgentApp {
                 project_id: project.id,
                 repo_path: base_repo,
                 base_branch: project.base_branch,
-                title: "Add cap & guard report integration tests".to_string(),
-                prompt: format!(
-                    "After {id1} merges, verify discount cap and split_total guard via report.py."
-                ),
+                title: t!("demo-report-title").to_string(),
+                prompt: t!("demo-report-prompt", id = &id1).to_string(),
                 check_command: check_cmd,
                 worker_adapter_id: Some("scripted-fast".to_string()),
                 reviewer_adapter_id: Some("scripted-mvp".to_string()),
                 depends_on: Some(id1.clone()),
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(i18n::task_error)?;
 
         self.selected_task_id = Some(id1.clone());
         self.view_mode = ViewMode::FleetBoard;
         self.inline_error = None;
         self.pending_toasts.push(PendingToast {
-            message: format!("Launched demo fleet: {id1}, {id2}, {id3} (waiting on {id1})"),
+            message: t!("fleet-launched", first = &id1, second = &id2, third = &id3).to_string(),
             is_error: false,
         });
         Ok(vec![id1, id2, id3])
@@ -1154,10 +1159,30 @@ impl CpuiAgentApp {
             }
             Err(err) => {
                 self.pending_toasts.push(PendingToast {
-                    message: err.to_string(),
+                    message: i18n::task_error(err),
                     is_error: true,
                 });
             }
+        }
+    }
+
+    fn switch_language(&mut self, ui: &mut Ui<'_>) {
+        let next = match self.language {
+            UiLanguage::SimplifiedChinese => UiLanguage::English,
+            UiLanguage::English => UiLanguage::SimplifiedChinese,
+        };
+        // Refresh only untouched example values. A draft or a running task belongs to the user.
+        let default_title = self.task_title_input == t!("demo-title").to_string();
+        let default_prompt = self.task_prompt_input == t!("demo-prompt").to_string();
+        if ui.set_language(next.tag()) {
+            self.language = next;
+            if default_title {
+                self.task_title_input = t!("demo-title").to_string();
+            }
+            if default_prompt {
+                self.task_prompt_input = t!("demo-prompt").to_string();
+            }
+            self.sync_meta();
         }
     }
 
@@ -1168,6 +1193,7 @@ impl CpuiAgentApp {
             Appearance::System => "system",
         };
         let settings = WorkspaceSettings {
+            language: self.language,
             appearance: appearance_str.to_string(),
             sidebar_width: self.sidebar_width,
             step_delay_ms: self.step_delay_ms,
@@ -1192,7 +1218,10 @@ impl CpuiAgentApp {
                     }
                 }
                 OrchestratorEvent::Toast { message, is_error } => {
-                    self.pending_toasts.push(PendingToast { message, is_error });
+                    self.pending_toasts.push(PendingToast {
+                        message: i18n::notification(&message),
+                        is_error,
+                    });
                 }
             }
         }
@@ -1222,7 +1251,7 @@ impl CpuiAgentApp {
                     let logs = self.agent_install_logs.entry(id.clone()).or_default();
                     match exit_code {
                         Ok(0) => {
-                            logs.push("Install finished (exit 0).".to_string());
+                            logs.push(t!("install-ok").to_string());
                             if let Some(status) = probe {
                                 let installed = status.installed;
                                 self.agent_probes.insert(id.clone(), status);
@@ -1235,21 +1264,22 @@ impl CpuiAgentApp {
                                 self.sync_agents_to_orchestrator();
                             }
                             self.pending_toasts.push(PendingToast {
-                                message: format!("Installed agent `{id}`."),
+                                message: t!("installed-agent", id = &id).to_string(),
                                 is_error: false,
                             });
                         }
                         Ok(code) => {
-                            logs.push(format!("Install failed (exit {code})."));
+                            logs.push(t!("install-failed", code = code).to_string());
                             self.pending_toasts.push(PendingToast {
-                                message: format!("Install for `{id}` exited with {code}."),
+                                message: t!("install-exit", id = &id, code = code).to_string(),
                                 is_error: true,
                             });
                         }
                         Err(err) => {
-                            logs.push(format!("Install error: {err}"));
+                            logs.push(t!("install-error", error = &err).to_string());
                             self.pending_toasts.push(PendingToast {
-                                message: format!("Install failed for `{id}`: {err}"),
+                                message: t!("install-agent-failed", id = &id, error = &err)
+                                    .to_string(),
                                 is_error: true,
                             });
                         }
@@ -1328,9 +1358,7 @@ impl CpuiAgentApp {
     fn render_top_bar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let summary = FleetSummary::from_tasks(&self.tasks);
-        let project_label = self
-            .selected_project()
-            .map(|p| format!("{} ({})", p.name, p.base_branch));
+        let width = ui.window_size().0;
 
         ui.row()
             .w_fill()
@@ -1338,46 +1366,56 @@ impl CpuiAgentApp {
             .py(10)
             .gap(10)
             .items_center()
+            .flex_wrap()
             .bg(t.surface)
             .children(|ui| {
-                ui.icon(IconName::Layers).size(18).text_color(t.accent);
-                ui.heading("CPUI Agent");
-
-                if let Some(label) = project_label {
-                    ui.badge(label).icon(IconName::GitBranch);
+                if width >= 1024.0 {
+                    ui.icon(IconName::Layers).size(18).text_color(t.accent);
+                    ui.heading("CPUI Agent");
                 }
 
                 let mut mode = self.view_mode;
                 ui.segmented(&mut mode).small().children(|s| {
-                    s.item(ViewMode::FleetBoard, "Fleet Board")
+                    s.item(ViewMode::FleetBoard, t!("nav-board"))
                         .icon(IconName::Layers);
-                    s.item(ViewMode::SessionDetail, "Session Detail")
+                    s.item(ViewMode::SessionDetail, t!("nav-session"))
                         .icon(IconName::FileText);
-                    s.item(ViewMode::Agents, "Agents").icon(IconName::Plug);
-                    s.item(ViewMode::AiShell, "AI Shell")
+                    s.item(ViewMode::Agents, t!("nav-agents"))
+                        .icon(IconName::Plug);
+                    s.item(ViewMode::AiShell, t!("nav-shell"))
                         .icon(IconName::Terminal);
-                    s.item(ViewMode::AiBrowser, "AI Browser")
-                        .icon(IconName::Globe);
+                    s.item(ViewMode::AiBrowser, t!("nav-browser"))
+                        .icon(IconName::Compass);
                 });
                 self.view_mode = mode;
+                if ui
+                    .button(t!("switch-language"))
+                    .icon(IconName::Globe)
+                    .outline()
+                    .small()
+                    .clicked()
+                {
+                    self.switch_language(ui);
+                }
 
                 ui.spacer();
 
-                if summary.running > 0 {
-                    ui.badge(format!("{} running", summary.running)).primary();
+                if width >= 1360.0 && summary.running > 0 {
+                    ui.badge(t!("count-running", count = summary.running))
+                        .primary();
                 }
                 let queued_total = summary.queued + summary.waiting;
-                if queued_total > 0 {
-                    ui.badge(format!("{queued_total} queued"));
+                if width >= 1360.0 && queued_total > 0 {
+                    ui.badge(t!("count-queued", count = queued_total));
                 }
-                if summary.awaiting_approval > 0 {
-                    ui.badge(format!("{} awaiting review", summary.awaiting_approval))
+                if width >= 1150.0 && summary.awaiting_approval > 0 {
+                    ui.badge(t!("count-approval", count = summary.awaiting_approval))
                         .warning();
                 }
 
                 let mut appearance = self.appearance;
                 if ui
-                    .select(&mut appearance, &APPEARANCE_OPTIONS)
+                    .select(&mut appearance, &choices(APPEARANCE_OPTIONS))
                     .w(104)
                     .small()
                     .changed()
@@ -1393,12 +1431,28 @@ impl CpuiAgentApp {
 
 impl App for CpuiAgentApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if !self.waker_registered {
+        if !self.window_initialized {
+            // Match Options::centered on the primary screen. Leave room for the native frame
+            // and title bar on smaller displays, then respect all subsequent user resizes.
+            let screens = ui.monitors();
+            if !ui.window_maximized()
+                && let Some(screen) = screens
+                    .iter()
+                    .find(|m| m.primary)
+                    .or_else(|| screens.first())
+            {
+                let area = screen.work_area;
+                let (width, height) = ui.window_size();
+                let available = (area.w - 32.0, area.h - 56.0);
+                if width > available.0 || height > available.1 {
+                    ui.set_window_size(width.min(available.0), height.min(available.1));
+                }
+            }
             let waker = ui.waker();
             let cb: WakeCallback = Arc::new(move || waker.wake());
             self.orchestrator.set_wake_callback(Arc::clone(&cb));
             self.wake_cb = Some(cb);
-            self.waker_registered = true;
+            self.window_initialized = true;
         }
 
         self.drain_events(ui);

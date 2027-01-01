@@ -4,10 +4,22 @@ use std::time::{Duration, Instant};
 
 use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
 use cpui_agent_orchestrator::TaskStatus;
+use cpui_agent_persistence::{JsonFileStore, PersistedWorkspace, UiLanguage, WorkspaceSettings};
 use cpui_test::{Harness, Role, Setup};
 use tempfile::tempdir;
 
 fn make_harness(data_dir: std::path::PathBuf) -> Harness<CpuiAgentApp> {
+    // These flows exercise the English UI. Keep switching tests in a separate process
+    // because CPUI shares the active locale across all windows.
+    JsonFileStore::new(data_dir.join("workspace.json"))
+        .save(&PersistedWorkspace {
+            settings: WorkspaceSettings {
+                language: UiLanguage::English,
+                ..WorkspaceSettings::default()
+            },
+            ..PersistedWorkspace::default()
+        })
+        .unwrap();
     let app = CpuiAgentApp::new(AppLaunchConfig {
         data_dir,
         step_delay: Duration::ZERO,

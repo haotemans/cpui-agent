@@ -1,7 +1,8 @@
-use cpui::{IconName, Ui};
-use cpui_agent_runtime::{PromptPolicy, render_preview_brief};
+use cpui::{IconName, Ui, t};
+use cpui_agent_runtime::{AgentProtocol, PromptPolicy, render_preview_brief};
 
 use crate::app::{CAPABILITY_OPTIONS, CpuiAgentApp, PROTOCOL_OPTIONS, STANCE_OPTIONS, tinted};
+use crate::i18n::choices;
 
 pub fn render_agents(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
@@ -27,15 +28,16 @@ pub fn render_agents(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .rounded_lg()
                 .children(|ui| {
                     ui.icon(IconName::Plug).size(18).text_color(t.accent);
-                    ui.heading("BYO-Agent Hub");
-                    ui.badge(format!("{detected_count} detected"));
-                    ui.badge(format!("{enabled_count} enabled")).primary();
+                    ui.heading(t!("agents-title"));
+                    ui.badge(t!("agents-detected", count = detected_count));
+                    ui.badge(t!("agents-enabled", count = enabled_count))
+                        .primary();
                     ui.spacer();
                     if app.scanning_agents {
                         ui.spinner().size(14);
                     }
                     if ui
-                        .button("Scan Installed")
+                        .button(t!("scan-installed"))
                         .icon(IconName::Search)
                         .outline()
                         .small()
@@ -75,11 +77,11 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .children(|ui| {
                     ui.row().gap(8).items_center().children(|ui| {
                         ui.icon(IconName::Cpu).size(16).text_color(t.accent);
-                        ui.heading("CPUI Native Agent & Adaptive Prompt Engine");
+                        ui.heading(t!("native-title"));
                         ui.badge("native-agent").primary();
                     });
                     if ui
-                        .button("Preview Adaptive Prompt")
+                        .button(t!("preview-prompt"))
                         .icon(IconName::Eye)
                         .outline()
                         .small()
@@ -89,9 +91,7 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     }
                 });
 
-            ui.text("Reality-driven 4-part briefs (Objective, optional Process, Observed Reality, Handling Issues) — zero rigid roleplay. Calibrate lighter constraints for frontier models like Astra.")
-                .text_sm()
-                .muted();
+            ui.text(t!("native-help")).text_sm().muted();
 
             ui.row()
                 .w_fill()
@@ -99,9 +99,12 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .items_center()
                 .flex_wrap()
                 .children(|ui| {
-                    ui.text("Stance").text_sm().muted();
+                    ui.text(t!("stance")).text_sm().muted();
                     if ui
-                        .select(&mut app.native_agent_config.stance, &STANCE_OPTIONS)
+                        .select(
+                            &mut app.native_agent_config.stance,
+                            &choices(STANCE_OPTIONS),
+                        )
                         .w(165)
                         .small()
                         .changed()
@@ -109,11 +112,11 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         changed = true;
                     }
 
-                    ui.text("Calibration").text_sm().muted();
+                    ui.text(t!("calibration")).text_sm().muted();
                     if ui
                         .select(
                             &mut app.native_agent_config.capability_tier,
-                            &CAPABILITY_OPTIONS,
+                            &choices(CAPABILITY_OPTIONS),
                         )
                         .w(240)
                         .small()
@@ -122,7 +125,7 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         changed = true;
                     }
 
-                    ui.text("Model Hint").text_sm().muted();
+                    ui.text(t!("model-hint")).text_sm().muted();
                     if ui
                         .text_input(&mut app.native_agent_config.model_hint)
                         .placeholder("astra")
@@ -135,10 +138,10 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 });
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("Adaptive Guidance").text_sm().muted();
+                ui.text(t!("adaptive-guidance")).text_sm().muted();
                 if ui
                     .text_input(&mut app.native_agent_config.custom_notes)
-                    .placeholder("Optional concise domain note (keep light for frontier models)...")
+                    .placeholder(t!("guidance-hint"))
                     .w_fill()
                     .small()
                     .changed()
@@ -163,7 +166,7 @@ fn render_native_agent_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .border(1, t.border)
                     .rounded_md()
                     .children(|ui| {
-                        ui.text("ADAPTIVE PROMPT PREVIEW")
+                        ui.text(t!("preview-title"))
                             .text_sm()
                             .font_semibold()
                             .muted();
@@ -186,7 +189,7 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let mut action_remove: Option<String> = None;
     let mut sync_needed = false;
 
-    ui.text("INSTALLED & CATALOG AGENTS")
+    ui.text(t!("catalog-title"))
         .text_sm()
         .font_semibold()
         .muted();
@@ -195,7 +198,19 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     for idx in 0..count {
         let id = app.agent_profiles[idx].id.clone();
         let display_name = app.agent_profiles[idx].display_name.clone();
-        let description = app.agent_profiles[idx].description.clone();
+        let profile = &app.agent_profiles[idx];
+        let description = match (profile.builtin_catalog, profile.id.as_str()) {
+            (true, "pi") => t!("catalog-pi").to_string(),
+            (true, "claude") => t!("catalog-claude").to_string(),
+            (true, "codex") => t!("catalog-codex").to_string(),
+            (true, "gemini") => t!("catalog-gemini").to_string(),
+            (true, "opencode") => t!("catalog-opencode").to_string(),
+            (true, "aider") => t!("catalog-aider").to_string(),
+            (false, _) if profile.description == "User-registered custom agent CLI." => {
+                t!("catalog-custom").to_string()
+            }
+            _ => profile.description.clone(),
+        };
         let program = app.agent_profiles[idx].program.clone();
         let protocol = app.agent_profiles[idx].protocol;
         let enabled = app.agent_profiles[idx].enabled;
@@ -224,25 +239,28 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             ui.row().gap(6).items_center().flex_wrap().children(|ui| {
                                 ui.text(display_name).font_semibold();
                                 ui.badge(id.clone());
-                                ui.badge(protocol.label());
+                                ui.badge(match protocol {
+                                    AgentProtocol::CliPrompt => t!("protocol-cli"),
+                                    AgentProtocol::PiJsonl => t!("protocol-pi"),
+                                });
                                 if enabled {
-                                    ui.badge("Active").primary();
+                                    ui.badge(t!("agent-active")).primary();
                                 }
                                 if let Some(p) = &probe {
                                     if p.installed {
-                                        ui.badge("Installed").success();
+                                        ui.badge(t!("agent-installed")).success();
                                     } else {
-                                        ui.badge("Not Found");
+                                        ui.badge(t!("agent-not-found"));
                                     }
                                 }
                             });
 
                             ui.row().gap(6).items_center().flex_wrap().children(|ui| {
-                                ui.text("Tier").text_sm().muted();
+                                ui.text(t!("agent-tier")).text_sm().muted();
                                 if ui
                                     .select(
                                         &mut app.agent_profiles[idx].capability_tier,
-                                        &CAPABILITY_OPTIONS,
+                                        &choices(CAPABILITY_OPTIONS),
                                     )
                                     .w(210)
                                     .small()
@@ -257,15 +275,21 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
                     let meta_line = match &probe {
                         Some(p) if p.installed => {
-                            let ver = p.version.as_deref().unwrap_or("version unknown");
+                            let ver = p
+                                .version
+                                .clone()
+                                .unwrap_or_else(|| t!("version-unknown").to_string());
                             let path = p.resolved_path.as_deref().unwrap_or(&program);
-                            format!("Binary: {path}  •  {ver}")
+                            t!("agent-binary", path = path, version = ver).to_string()
                         }
                         Some(p) => p
                             .error
                             .clone()
-                            .unwrap_or_else(|| format!("Binary `{program}` not found")),
-                        None => format!("Program: {program} (click Test or Scan Installed)"),
+                            .filter(|error| *error != format!("`{program}` not found in PATH"))
+                            .unwrap_or_else(|| {
+                                t!("binary-missing", program = &program).to_string()
+                            }),
+                        None => t!("agent-program", program = &program).to_string(),
                     };
                     ui.text(meta_line).text_sm().mono().muted();
 
@@ -276,7 +300,7 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         .flex_wrap()
                         .children(|ui| {
                             ui.text_input(&mut app.agent_profiles[idx].install_command)
-                                .placeholder("Optional install command...")
+                                .placeholder(t!("install-placeholder"))
                                 .mono()
                                 .w_fill()
                                 .small();
@@ -287,7 +311,7 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             let cmd_empty =
                                 app.agent_profiles[idx].install_command.trim().is_empty();
                             if ui
-                                .button(format!("Install {id}"))
+                                .button(t!("agent-install", id = &id))
                                 .icon(IconName::Download)
                                 .outline()
                                 .small()
@@ -297,7 +321,7 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                 action_install = Some(id.clone());
                             }
                             if ui
-                                .button(format!("Test {id}"))
+                                .button(t!("agent-test", id = &id))
                                 .icon(IconName::Check)
                                 .outline()
                                 .small()
@@ -306,9 +330,9 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                 action_test = Some(id.clone());
                             }
                             let toggle_label = if enabled {
-                                format!("Disable {id}")
+                                t!("agent-disable", id = &id)
                             } else {
-                                format!("Enable {id}")
+                                t!("agent-enable", id = &id)
                             };
                             let mut btn = ui.button(toggle_label).small();
                             btn = if enabled {
@@ -321,7 +345,7 @@ fn render_catalog_section(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             }
                             if !builtin
                                 && ui
-                                    .button(format!("Remove {id}"))
+                                    .button(t!("agent-remove", id = &id))
                                     .icon(IconName::Trash)
                                     .danger()
                                     .small()
@@ -378,24 +402,27 @@ fn render_custom_agent_form(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         .children(|ui| {
             ui.row().gap(8).items_center().children(|ui| {
                 ui.icon(IconName::Plus).size(16).text_color(t.accent);
-                ui.heading("Add Custom Agent");
+                ui.heading(t!("custom-heading"));
             });
-            ui.text("Register any local coding CLI or custom script. Supported placeholders in args template: {prompt}, {worktree}, {role}, {task_id}, {task_title}, {attempt}.")
-                .text_sm()
-                .muted();
+            ui.text(t!(
+                "custom-help",
+                placeholders = "{prompt}, {worktree}, {role}, {task_id}, {task_title}, {attempt}"
+            ))
+            .text_sm()
+            .muted();
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.text_input(&mut app.custom_agent_id)
-                    .placeholder("Agent ID (e.g. my-agent)")
+                    .placeholder(t!("custom-id"))
                     .mono()
                     .w_fill()
                     .small();
                 ui.text_input(&mut app.custom_agent_name)
-                    .placeholder("Display Name")
+                    .placeholder(t!("custom-name"))
                     .w_fill()
                     .small();
                 ui.text_input(&mut app.custom_agent_program)
-                    .placeholder("Binary / program (e.g. python3)")
+                    .placeholder(t!("custom-program"))
                     .mono()
                     .w_fill()
                     .small();
@@ -403,12 +430,12 @@ fn render_custom_agent_form(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.text_input(&mut app.custom_agent_args)
-                    .placeholder("Args template (e.g. -p {prompt})")
+                    .placeholder(t!("custom-args", placeholder = "{prompt}"))
                     .mono()
                     .w_fill()
                     .small();
                 ui.text_input(&mut app.custom_agent_install_cmd)
-                    .placeholder("Optional install command")
+                    .placeholder(t!("custom-install"))
                     .mono()
                     .w_fill()
                     .small();
@@ -420,26 +447,29 @@ fn render_custom_agent_form(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .items_center()
                 .flex_wrap()
                 .children(|ui| {
-                    ui.text("Protocol").text_sm().muted();
-                    ui.select(&mut app.custom_agent_protocol, &PROTOCOL_OPTIONS)
+                    ui.text(t!("protocol")).text_sm().muted();
+                    ui.select(&mut app.custom_agent_protocol, &choices(PROTOCOL_OPTIONS))
                         .w(130)
                         .small();
 
-                    ui.text("Tier").text_sm().muted();
-                    ui.select(&mut app.custom_agent_capability, &CAPABILITY_OPTIONS)
-                        .w(210)
-                        .small();
+                    ui.text(t!("agent-tier")).text_sm().muted();
+                    ui.select(
+                        &mut app.custom_agent_capability,
+                        &choices(CAPABILITY_OPTIONS),
+                    )
+                    .w(210)
+                    .small();
 
                     ui.text_input(&mut app.custom_agent_model_hint)
-                        .placeholder("Model hint")
+                        .placeholder(t!("custom-model"))
                         .w(110)
                         .small();
 
-                    ui.checkbox(&mut app.custom_agent_stdin, "Send prompt via stdin");
+                    ui.checkbox(&mut app.custom_agent_stdin, t!("send-stdin"));
 
                     ui.spacer();
                     if ui
-                        .button("Add Agent")
+                        .button(t!("add-agent"))
                         .icon(IconName::Plus)
                         .primary()
                         .small()

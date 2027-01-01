@@ -1,8 +1,10 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Ui, t};
 use cpui_agent_orchestrator::{FleetSummary, TaskRecord, TaskStatus};
 
 use crate::app::{CONCURRENCY_OPTIONS, CpuiAgentApp, PendingToast, tinted};
+use crate::i18n::choices;
 use crate::views::sidebar::render_status_badge;
+use cpui_agent_runtime::NativeStance;
 
 pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
@@ -27,14 +29,12 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .border(1, t.border)
                     .rounded_lg()
                     .children(|ui| {
-                        ui.empty("Multi-Agent Orchestration Workspace")
+                        ui.empty(t!("board-empty"))
                             .icon(IconName::Layers)
-                            .description(
-                                "Coordinate parallel worker & reviewer agents in isolated Git worktrees with concurrency limits, dependency pipelines, and explicit human approvals. Try 'Run Demo MVP' or 'Launch Demo Fleet' above.",
-                            )
+                            .description(t!("board-help"))
                             .children(|ui| {
                                 if ui
-                                    .button("Run Demo MVP")
+                                    .button(t!("run-demo"))
                                     .icon(IconName::Play)
                                     .primary()
                                     .clicked()
@@ -49,7 +49,9 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             let active_tasks: Vec<TaskRecord> = app
                 .tasks
                 .iter()
-                .filter(|task| task.status.is_active() || matches!(task.status, TaskStatus::Merging))
+                .filter(|task| {
+                    task.status.is_active() || matches!(task.status, TaskStatus::Merging)
+                })
                 .cloned()
                 .collect();
             let review_tasks: Vec<TaskRecord> = app
@@ -70,7 +72,7 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 render_lane(
                     app,
                     ui,
-                    "Active & Queued",
+                    t!("lane-active"),
                     active_tasks.len(),
                     &active_tasks,
                     LaneKind::Active,
@@ -78,7 +80,7 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 render_lane(
                     app,
                     ui,
-                    "Approval Queue",
+                    t!("lane-review"),
                     review_tasks.len(),
                     &review_tasks,
                     LaneKind::Review,
@@ -86,7 +88,7 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 render_lane(
                     app,
                     ui,
-                    "Completed & History",
+                    t!("lane-history"),
                     done_tasks.len(),
                     &done_tasks,
                     LaneKind::Done,
@@ -108,19 +110,21 @@ fn render_fleet_controls(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, summary: &Flee
         .border(1, t.border)
         .rounded_lg()
         .children(|ui| {
-            ui.text("FLEET").text_sm().font_semibold().muted();
-            ui.badge(format!("{} running", summary.running)).primary();
-            ui.badge(format!("{} queued", summary.queued + summary.waiting));
-            ui.badge(format!("{} review", summary.awaiting_approval))
+            ui.text(t!("fleet")).text_sm().font_semibold().muted();
+            ui.badge(t!("count-running", count = summary.running))
+                .primary();
+            ui.badge(t!("count-queued", count = summary.queued + summary.waiting));
+            ui.badge(t!("count-review", count = summary.awaiting_approval))
                 .warning();
-            ui.badge(format!("{} merged", summary.merged)).success();
+            ui.badge(t!("count-merged", count = summary.merged))
+                .success();
 
             ui.spacer();
 
-            ui.text("Max Parallel").text_sm().muted();
+            ui.text(t!("max-parallel")).text_sm().muted();
             let mut max_c = app.max_concurrency.clamp(1, 4);
             if ui
-                .select(&mut max_c, &CONCURRENCY_OPTIONS)
+                .select(&mut max_c, &choices(CONCURRENCY_OPTIONS))
                 .w(112)
                 .small()
                 .changed()
@@ -131,7 +135,7 @@ fn render_fleet_controls(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, summary: &Flee
             }
 
             if ui
-                .button("Pause All")
+                .button(t!("pause-all"))
                 .icon(IconName::Pause)
                 .outline()
                 .small()
@@ -140,13 +144,13 @@ fn render_fleet_controls(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, summary: &Flee
             {
                 let count = app.orchestrator.pause_all();
                 app.pending_toasts.push(PendingToast {
-                    message: format!("Paused {count} running task(s)"),
+                    message: t!("paused-count", count = count).to_string(),
                     is_error: false,
                 });
             }
 
             if ui
-                .button("Resume All")
+                .button(t!("resume-all"))
                 .icon(IconName::Play)
                 .outline()
                 .small()
@@ -155,13 +159,13 @@ fn render_fleet_controls(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, summary: &Flee
             {
                 let count = app.orchestrator.resume_all();
                 app.pending_toasts.push(PendingToast {
-                    message: format!("Resumed {count} paused task(s)"),
+                    message: t!("resumed-count", count = count).to_string(),
                     is_error: false,
                 });
             }
 
             if ui
-                .button("Launch Demo Fleet")
+                .button(t!("launch-fleet"))
                 .icon(IconName::Layers)
                 .primary()
                 .small()
@@ -179,15 +183,27 @@ fn render_task_launcher(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let adapter_opts: Vec<(String, String)> = app
         .adapter_infos
         .iter()
-        .map(|a| (a.id.clone(), a.display_name.clone()))
+        .map(|a| {
+            let label = match a.id.as_str() {
+                "scripted-mvp" => t!("adapter-mvp").to_string(),
+                "scripted-fast" => t!("adapter-fast").to_string(),
+                "native-agent" => match app.native_agent_config.stance {
+                    NativeStance::LeadAdvisor => t!("adapter-advisor").to_string(),
+                    NativeStance::Deputy => t!("adapter-deputy").to_string(),
+                },
+                _ => a.display_name.clone(),
+            };
+            (a.id.clone(), label)
+        })
         .collect();
 
-    let mut dep_opts: Vec<(Option<String>, String)> = vec![(None, "No dependency".to_string())];
+    let mut dep_opts: Vec<(Option<String>, String)> =
+        vec![(None, t!("dependency-none").to_string())];
     for task in app.tasks.iter().rev() {
         let short: String = task.title.chars().take(24).collect();
         dep_opts.push((
             Some(task.id.clone()),
-            format!("After {} ({short})", task.id),
+            t!("dependency-label", id = &task.id, title = short).to_string(),
         ));
     }
 
@@ -201,46 +217,51 @@ fn render_task_launcher(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         .children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.text_input(&mut app.task_title_input)
-                    .placeholder("Task title")
+                    .placeholder(t!("task-title"))
                     .w_fill()
                     .small();
                 ui.text_input(&mut app.check_command_input)
-                    .placeholder("Check command")
+                    .placeholder(t!("check-command"))
                     .mono()
                     .w_fill()
                     .small();
             });
 
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("Worker").text_sm().muted();
-                ui.select(&mut app.selected_worker_adapter, &adapter_opts)
-                    .w(210)
-                    .small();
+            ui.row()
+                .w_fill()
+                .gap(8)
+                .items_center()
+                .flex_wrap()
+                .children(|ui| {
+                    ui.text(t!("worker")).text_sm().muted();
+                    ui.select(&mut app.selected_worker_adapter, &adapter_opts)
+                        .w(210)
+                        .small();
 
-                ui.text("Reviewer").text_sm().muted();
-                ui.select(&mut app.selected_reviewer_adapter, &adapter_opts)
-                    .w(210)
-                    .small();
+                    ui.text(t!("reviewer")).text_sm().muted();
+                    ui.select(&mut app.selected_reviewer_adapter, &adapter_opts)
+                        .w(210)
+                        .small();
 
-                ui.text("Depends").text_sm().muted();
-                ui.select(&mut app.selected_dependency_task, &dep_opts)
-                    .w(190)
-                    .small();
+                    ui.text(t!("depends")).text_sm().muted();
+                    ui.select(&mut app.selected_dependency_task, &dep_opts)
+                        .w(190)
+                        .small();
 
-                ui.spacer();
+                    ui.spacer();
 
-                let disabled = !has_project || app.task_title_input.trim().is_empty();
-                if ui
-                    .button("Start Task")
-                    .icon(IconName::Play)
-                    .primary()
-                    .small()
-                    .disabled(disabled)
-                    .clicked()
-                {
-                    let _ = app.start_task_from_composer();
-                }
-            });
+                    let disabled = !has_project || app.task_title_input.trim().is_empty();
+                    if ui
+                        .button(t!("start-task"))
+                        .icon(IconName::Play)
+                        .primary()
+                        .small()
+                        .disabled(disabled)
+                        .clicked()
+                    {
+                        let _ = app.start_task_from_composer();
+                    }
+                });
         });
 }
 
@@ -254,7 +275,7 @@ enum LaneKind {
 fn render_lane(
     app: &mut CpuiAgentApp,
     ui: &mut Ui<'_>,
-    title: &str,
+    title: impl std::fmt::Display,
     count: usize,
     tasks: &[TaskRecord],
     kind: LaneKind,
@@ -288,7 +309,7 @@ fn render_lane(
 
             ui.scroll().fill().p(10).gap(8).children(|ui| {
                 if tasks.is_empty() {
-                    ui.text("No tasks in this lane.").text_sm().muted();
+                    ui.text(t!("lane-empty")).text_sm().muted();
                     return;
                 }
 
@@ -337,13 +358,17 @@ fn render_kanban_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord
                 .w_fill();
 
             ui.row().w_fill().flex_wrap().gap(4).children(|ui| {
-                ui.badge(format!("W: {}", task.worker_adapter_id));
-                ui.badge(format!("R: {}", task.reviewer_adapter_id));
+                ui.badge(t!("worker-short", adapter = &task.worker_adapter_id));
+                ui.badge(t!("reviewer-short", adapter = &task.reviewer_adapter_id));
                 if let Some(dep) = &task.depends_on {
-                    ui.badge(format!("after {dep}")).warning();
+                    ui.badge(t!("after-task", id = dep)).warning();
                 }
                 if task.attempt > 0 {
-                    ui.badge(format!("Attempt {}/{}", task.attempt, task.max_attempts));
+                    ui.badge(t!(
+                        "card-attempt",
+                        attempt = task.attempt,
+                        max = task.max_attempts
+                    ));
                 }
                 if !task.diff.files.is_empty() {
                     ui.badge(format!(
@@ -356,53 +381,63 @@ fn render_kanban_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord
             if matches!(kind, LaneKind::Review)
                 && let Some(summary) = &task.review_summary
             {
-                ui.text(summary.as_str()).text_sm().muted();
+                ui.text(crate::i18n::review_summary(task, summary))
+                    .text_sm()
+                    .muted();
             }
 
             if let TaskStatus::Merged { merge_commit } = &task.status {
                 let short: String = merge_commit.chars().take(10).collect();
-                ui.text(format!("merge {short}")).text_sm().mono().muted();
+                ui.text(t!("card-merge", commit = short))
+                    .text_sm()
+                    .mono()
+                    .muted();
             }
 
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                if ui
-                    .button(format!("Inspect {}", task.id))
-                    .outline()
-                    .small()
-                    .clicked()
-                {
-                    app.select_task(task.id.clone());
-                }
-
-                if matches!(kind, LaneKind::Review)
-                    && ui
-                        .button(format!("Approve {}", task.id))
-                        .icon(IconName::GitMerge)
-                        .primary()
+            ui.row()
+                .w_fill()
+                .gap(6)
+                .items_center()
+                .flex_wrap()
+                .children(|ui| {
+                    if ui
+                        .button(t!("inspect-task", id = &task.id))
+                        .outline()
                         .small()
                         .clicked()
-                    && let Err(err) = app.orchestrator.approve_and_merge(&task.id)
-                {
-                    app.pending_toasts.push(PendingToast {
-                        message: err.to_string(),
-                        is_error: true,
-                    });
-                }
+                    {
+                        app.select_task(task.id.clone());
+                    }
 
-                if matches!(task.status, TaskStatus::Interrupted { .. })
-                    && ui
-                        .button(format!("Resume {}", task.id))
-                        .icon(IconName::Play)
-                        .primary()
-                        .small()
-                        .clicked()
-                    && let Err(err) = app.orchestrator.resume_interrupted_task(&task.id)
-                {
-                    app.pending_toasts.push(PendingToast {
-                        message: err.to_string(),
-                        is_error: true,
-                    });
-                }
-            });
+                    if matches!(kind, LaneKind::Review)
+                        && ui
+                            .button(t!("approve-task", id = &task.id))
+                            .icon(IconName::GitMerge)
+                            .primary()
+                            .small()
+                            .clicked()
+                        && let Err(err) = app.orchestrator.approve_and_merge(&task.id)
+                    {
+                        app.pending_toasts.push(PendingToast {
+                            message: crate::i18n::task_error(err),
+                            is_error: true,
+                        });
+                    }
+
+                    if matches!(task.status, TaskStatus::Interrupted { .. })
+                        && ui
+                            .button(t!("resume-task", id = &task.id))
+                            .icon(IconName::Play)
+                            .primary()
+                            .small()
+                            .clicked()
+                        && let Err(err) = app.orchestrator.resume_interrupted_task(&task.id)
+                    {
+                        app.pending_toasts.push(PendingToast {
+                            message: crate::i18n::task_error(err),
+                            is_error: true,
+                        });
+                    }
+                });
         });
 }

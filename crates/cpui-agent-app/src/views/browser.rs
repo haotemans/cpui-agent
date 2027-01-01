@@ -1,9 +1,10 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Ui, t};
 use cpui_agent_tools::{AiElementKind, BrowserPage, HttpMethod, ReaderBlock};
 
 use crate::app::{
     BROWSER_POLICY_OPTIONS, BROWSER_TABS, BrowserViewTab, CpuiAgentApp, HTTP_METHOD_OPTIONS, tinted,
 };
+use crate::i18n::choices;
 
 pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
@@ -29,7 +30,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .rounded_lg()
                 .children(|ui| {
                     if ui
-                        .button("Back")
+                        .button(t!("browser-back"))
                         .icon(IconName::ArrowLeft)
                         .outline()
                         .small()
@@ -39,7 +40,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         app.browser_back();
                     }
                     if ui
-                        .button("Forward")
+                        .button(t!("browser-forward"))
                         .icon(IconName::ArrowRight)
                         .outline()
                         .small()
@@ -49,7 +50,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         app.browser_forward();
                     }
                     if ui
-                        .button("Reload")
+                        .button(t!("browser-reload"))
                         .icon(IconName::Refresh)
                         .outline()
                         .small()
@@ -65,7 +66,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
                     let url_resp = ui
                         .text_input(&mut app.browser_url_input)
-                        .placeholder("http://127.0.0.1:3000 or https://docs.rs/...")
+                        .placeholder(t!("browser-url"))
                         .mono()
                         .w_fill()
                         .small();
@@ -77,7 +78,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         ui.spinner().size(14);
                     }
                     if ui
-                        .button("Go")
+                        .button(t!("browser-go"))
                         .icon(IconName::Globe)
                         .primary()
                         .small()
@@ -87,7 +88,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         navigate_now = true;
                     }
 
-                    ui.select(&mut app.browser_policy, &BROWSER_POLICY_OPTIONS)
+                    ui.select(&mut app.browser_policy, &choices(BROWSER_POLICY_OPTIONS))
                         .w(130)
                         .small();
                 });
@@ -99,7 +100,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
             if app.browser_method == HttpMethod::Post {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text("POST Body").text_sm().muted();
+                    ui.text(t!("post-body")).text_sm().muted();
                     ui.text_input(&mut app.browser_post_body)
                         .placeholder("key=value&other=val")
                         .mono()
@@ -130,17 +131,18 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         } else {
                             ui.badge(status_label).danger();
                         }
-                        ui.badge(format!("{} ms", page.duration_ms));
+                        ui.badge(t!("elapsed", ms = page.duration_ms));
                         ui.badge(page.content_type.clone());
-                        ui.badge(format!("{} refs", page.elements.len())).primary();
-                        ui.badge(format!("~{} tokens", page.estimated_tokens));
+                        ui.badge(t!("reference-count", count = page.elements.len()))
+                            .primary();
+                        ui.badge(t!("token-count", count = page.estimated_tokens));
                     }
 
                     ui.spacer();
 
                     let has_page = page_snapshot.is_some();
                     if ui
-                        .button("Send Page to Prompt")
+                        .button(t!("send-page-prompt"))
                         .icon(IconName::Send)
                         .outline()
                         .small()
@@ -148,10 +150,10 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         .clicked()
                         && let Some(snap) = &page_snapshot
                     {
-                        app.inject_context_to_prompt(snap, "AI Browser snapshot");
+                        app.inject_context_to_prompt(snap, &t!("snapshot-label").to_string());
                     }
                     if ui
-                        .button("Send Page to Repair")
+                        .button(t!("send-page-repair"))
                         .icon(IconName::Wrench)
                         .outline()
                         .small()
@@ -159,10 +161,10 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         .clicked()
                         && let Some(snap) = &page_snapshot
                     {
-                        app.inject_context_to_repair(snap, "AI Browser snapshot");
+                        app.inject_context_to_repair(snap, &t!("snapshot-label").to_string());
                     }
                     if ui
-                        .button("Copy AI Snapshot")
+                        .button(t!("copy-snapshot"))
                         .icon(IconName::Copy)
                         .outline()
                         .small()
@@ -175,7 +177,7 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 });
 
             if let Some(err) = &app.browser_error {
-                ui.alert(err.clone()).danger();
+                ui.alert(crate::i18n::browser_error(err)).danger();
             }
 
             // Tabs + filter
@@ -186,11 +188,11 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .gap(12)
                 .children(|ui| {
                     let mut tab = app.browser_tab;
-                    ui.tabs(&mut tab, &BROWSER_TABS).line();
+                    ui.tabs(&mut tab, &choices(BROWSER_TABS)).line();
                     app.browser_tab = tab;
 
                     ui.text_input(&mut app.browser_search)
-                        .placeholder("Filter page...")
+                        .placeholder(t!("filter-page"))
                         .icon(IconName::Search)
                         .clearable()
                         .w(200)
@@ -207,11 +209,9 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .border(1, t.border)
                     .rounded_lg()
                     .children(|ui| {
-                        ui.empty("AI-native pure-Rust browser")
+                        ui.empty(t!("browser-empty"))
                             .icon(IconName::Globe)
-                            .description(
-                                "Fetches HTTP/HTTPS pages directly in Rust without Electron or WebView. Strips scripts/styles into a clean Reader view, assigns clickable @e1/@e2 semantic refs to links and forms, pretty-prints JSON, masks cookies, and builds token-budgeted AI snapshots.",
-                            );
+                            .description(t!("browser-help"));
                     });
                 return;
             };
@@ -220,21 +220,24 @@ pub fn render_browser(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             let mut open_ref: Option<String> = None;
             let mut submit_form_ref: Option<String> = None;
 
-            ui.scroll().fill().gap(10).children(|ui| match app.browser_tab {
-                BrowserViewTab::Reader => render_reader_tab(ui, &page, &search_lower),
-                BrowserViewTab::Elements => {
-                    render_elements_tab(
-                        app,
-                        ui,
-                        &page,
-                        &search_lower,
-                        &mut open_ref,
-                        &mut submit_form_ref,
-                    );
-                }
-                BrowserViewTab::Snapshot => render_snapshot_tab(ui, &page),
-                BrowserViewTab::HeadersRaw => render_headers_raw_tab(ui, &page),
-            });
+            ui.scroll()
+                .fill()
+                .gap(10)
+                .children(|ui| match app.browser_tab {
+                    BrowserViewTab::Reader => render_reader_tab(ui, &page, &search_lower),
+                    BrowserViewTab::Elements => {
+                        render_elements_tab(
+                            app,
+                            ui,
+                            &page,
+                            &search_lower,
+                            &mut open_ref,
+                            &mut submit_form_ref,
+                        );
+                    }
+                    BrowserViewTab::Snapshot => render_snapshot_tab(ui, &page),
+                    BrowserViewTab::HeadersRaw => render_headers_raw_tab(ui, &page),
+                });
 
             if let Some(ref_id) = open_ref {
                 app.browser_click_element(&ref_id);
@@ -267,9 +270,7 @@ fn render_reader_tab(ui: &mut Ui<'_>, page: &BrowserPage, search_lower: &str) {
             ui.separator();
 
             if page.reader_blocks.is_empty() {
-                ui.text("(No readable text extracted from this response.)")
-                    .text_sm()
-                    .muted();
+                ui.text(t!("reader-empty")).text_sm().muted();
                 return;
             }
 
@@ -342,9 +343,9 @@ fn render_elements_tab(
 ) {
     let t = ui.theme();
     if page.elements.is_empty() {
-        ui.empty("No interactive elements detected")
+        ui.empty(t!("elements-empty"))
             .icon(IconName::Link)
-            .description("This response has no links, buttons, inputs, or forms.");
+            .description(t!("elements-help"));
         return;
     }
 
@@ -381,7 +382,12 @@ fn render_elements_tab(
                         .children(|ui| {
                             ui.row().gap(6).items_center().flex_wrap().children(|ui| {
                                 ui.badge(el.ref_id.clone()).primary();
-                                ui.badge(el.kind.label());
+                                ui.badge(match el.kind {
+                                    AiElementKind::Link => t!("element-link"),
+                                    AiElementKind::Button => t!("element-button"),
+                                    AiElementKind::Input => t!("element-input"),
+                                    AiElementKind::Form => t!("element-form"),
+                                });
                                 ui.text(el.label.clone()).font_semibold();
                                 if let Some(method) = &el.method {
                                     ui.badge(method.clone());
@@ -391,7 +397,7 @@ fn render_elements_tab(
                             if el.kind == AiElementKind::Link
                                 && el.href.is_some()
                                 && ui
-                                    .button(format!("Open {}", el.ref_id))
+                                    .button(t!("open-element", id = &el.ref_id))
                                     .icon(IconName::ExternalLink)
                                     .primary()
                                     .small()
@@ -403,7 +409,7 @@ fn render_elements_tab(
                             if el.kind == AiElementKind::Form
                                 && el.href.is_some()
                                 && ui
-                                    .button(format!("Submit {}", el.ref_id))
+                                    .button(t!("submit-form", id = &el.ref_id))
                                     .icon(IconName::Send)
                                     .primary()
                                     .small()
@@ -445,9 +451,10 @@ fn render_elements_tab(
                     } else if el.kind == AiElementKind::Input
                         && let Some(name) = &el.input_name
                     {
-                        ui.text(format!(
-                            "name={name} type={}",
-                            el.input_type.as_deref().unwrap_or("text")
+                        ui.text(t!(
+                            "input-meta",
+                            name = name,
+                            kind = el.input_type.as_deref().unwrap_or("text")
                         ))
                         .text_sm()
                         .mono()
@@ -470,12 +477,12 @@ fn render_snapshot_tab(ui: &mut Ui<'_>, page: &BrowserPage) {
         .rounded_lg()
         .children(|ui| {
             ui.row().gap(8).items_center().children(|ui| {
-                ui.text("TOKEN-BUDGETED AI SNAPSHOT")
+                ui.text(t!("snapshot-title"))
                     .text_sm()
                     .font_semibold()
                     .muted();
-                ui.badge(format!("{} chars", snap.len()));
-                ui.badge(format!("~{} tokens", snap.len().div_ceil(4)));
+                ui.badge(t!("character-count", count = snap.chars().count()));
+                ui.badge(t!("token-count", count = snap.len().div_ceil(4)));
             });
             ui.column()
                 .w_fill()
@@ -499,7 +506,7 @@ fn render_headers_raw_tab(ui: &mut Ui<'_>, page: &BrowserPage) {
         .border(1, t.border)
         .rounded_lg()
         .children(|ui| {
-            ui.text("RESPONSE HEADERS (SENSITIVE VALUES REDACTED)")
+            ui.text(t!("response-headers"))
                 .text_sm()
                 .font_semibold()
                 .muted();
@@ -520,9 +527,9 @@ fn render_headers_raw_tab(ui: &mut Ui<'_>, page: &BrowserPage) {
                 });
 
             ui.text(if page.truncated {
-                "RAW BODY (TRUNCATED)"
+                t!("raw-truncated")
             } else {
-                "RAW BODY"
+                t!("raw-body")
             })
             .text_sm()
             .font_semibold()

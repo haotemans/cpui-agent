@@ -14,7 +14,7 @@ name = "cpui-agent"
 path = "src/main.rs"
 
 [dependencies]
-cpui.workspace = true
+cpui = { workspace = true, features = ["i18n"] }
 cpui-agent-orchestrator = { path = "../cpui-agent-orchestrator" }
 cpui-agent-persistence = { path = "../cpui-agent-persistence" }
 cpui-agent-runtime = { path = "../cpui-agent-runtime" }
