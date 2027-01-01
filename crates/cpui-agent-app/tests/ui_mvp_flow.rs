@@ -102,6 +102,7 @@ fn ui_full_mvp_demo_flow_approve_and_merge() {
     );
 
     // Switch to Diff Review tab and confirm pricing.py diff renders.
+    harness.click(Role::Button, "Changes (2)");
     harness.click(Role::Tab, "Diff");
     assert!(
         harness
@@ -229,12 +230,13 @@ fn ui_parallel_sessions_selection() {
     let tmp = tempdir().unwrap();
     let mut harness = make_harness(tmp.path().to_path_buf());
 
+    harness.click(Role::Button, "Add project");
     harness.click(Role::Button, "Init Demo Repo");
-    harness.click(Role::Button, "Start Task");
+    harness.click(Role::Button, "Send message");
     harness.click(Role::Button, "New chat");
     harness.app.task_prompt_input = "Second parallel task".to_string();
     harness.frame();
-    harness.click(Role::Button, "Start Task");
+    harness.click(Role::Button, "Send message");
 
     wait_until(
         &mut harness,
@@ -251,23 +253,40 @@ fn ui_parallel_sessions_selection() {
 
     // Click task-001 in sidebar and verify selected session updates.
     harness.app.repair_instruction_input = "Only for task 2".into();
-    harness.click(Role::Tab, "Terminal");
+    harness.click(Role::Button, "Toggle terminal");
+    assert!(harness.find(Role::Tab, "Terminal").is_some());
     let (worktree_two, _) = harness.app.resolved_shell_cwd();
     harness.app.shell_command_input = "git push --force --dry-run origin main".into();
     harness.frame();
     harness.click(Role::Button, "Run Command");
     assert!(harness.app.shell_pending_approval.is_some());
-    harness.click(Role::Label, "task-001");
+    let first = harness
+        .app
+        .tasks
+        .iter()
+        .find(|t| t.id == "task-001")
+        .unwrap();
+    let open = format!("Open {} ({})", first.title, first.id);
+    harness.click(Role::Button, &open);
     assert_eq!(harness.app.selected_task_id.as_deref(), Some("task-001"));
     assert!(harness.app.shell_pending_approval.is_none());
     assert!(harness.app.shell_blocks.is_empty());
     assert!(harness.app.repair_instruction_input.is_empty());
     let (worktree_one, _) = harness.app.resolved_shell_cwd();
     assert_ne!(worktree_one, worktree_two);
-    harness.click(Role::Label, "task-002");
+    harness.click(Role::Button, "Open Second parallel task (task-002)");
     assert_eq!(harness.app.selected_task_id.as_deref(), Some("task-002"));
     assert_eq!(harness.app.repair_instruction_input, "Only for task 2");
     assert_eq!(harness.app.resolved_shell_cwd().0, worktree_two);
+    harness.click(Role::Button, &open);
+    drop(harness);
+    let restored = CpuiAgentApp::new(AppLaunchConfig {
+        data_dir: tmp.path().to_path_buf(),
+        auto_run_demo: false,
+        step_delay: Duration::ZERO,
+    });
+    assert_eq!(restored.selected_task_id.as_deref(), Some("task-001"));
+    assert_eq!(restored.tasks.len(), 2);
 }
 
 #[test]
@@ -277,6 +296,7 @@ fn ui_open_project_and_send_with_keyboard() {
     let fixture =
         cpui_agent_workspace::DemoRepoFixture::create_or_reset(&tmp.path().join("pricing"))
             .unwrap();
+    ui.click(Role::Button, "Add project");
     ui.app.repo_path_input = fixture.repo_path.display().to_string();
     ui.frame();
     ui.click(Role::Button, "Open Repo");
@@ -334,13 +354,14 @@ fn ui_navigation_uses_named_icons_and_hover_labels_without_duplicate_branding() 
             ui.click(Role::RadioButton, mode);
             ui.leave();
             ui.advance(Duration::from_millis(300));
-            let toggle = ui.get(Role::Button, "Toggle projects and chats").rect();
+            let toggle = ui.get(Role::Button, "Toggle agents and chats").rect();
             let chat = ui.get(Role::RadioButton, "Chat").rect();
             // The only space between these controls is the toolbar gap and segment inset.
             let gap = chat.x - (toggle.x + toggle.w);
             assert!((0.0..24.0).contains(&gap), "unexpected toolbar gap: {gap}");
             assert!(ui.find(Role::Label, "Yi").is_none());
-            assert!(ui.all(Role::Image).is_empty());
+            assert_eq!(ui.all(Role::Image).len(), 1);
+            assert!(ui.find(Role::Image, "Yi").is_some());
         }
         assert!(
             ui.find(Role::Label, "What would you like to build?")
@@ -353,8 +374,9 @@ fn ui_navigation_uses_named_icons_and_hover_labels_without_duplicate_branding() 
 fn ui_project_chats_keep_independent_drafts() {
     let tmp = tempdir().unwrap();
     let mut ui = make_harness(tmp.path().to_path_buf());
+    ui.click(Role::Button, "Add project");
     ui.click(Role::Button, "Init Demo Repo");
-    // A second project row is enough for navigation. No commands should run in it.
+    // The project picker is in the composer. No commands should run in the second repo.
     let mut second = ui.app.selected_project().unwrap().clone();
     second.id = "second".into();
     second.name = "second".into();
@@ -365,15 +387,18 @@ fn ui_project_chats_keep_independent_drafts() {
     ui.app.task_prompt_input = "Project A draft".into();
     ui.app.check_command_input = "echo first".into();
     ui.frame();
-    ui.click(Role::Button, "Start a chat in second");
+    ui.click(Role::Button, "Choose project");
+    ui.click(Role::MenuItem, "second");
     assert!(ui.app.task_title_input.is_empty());
     assert!(ui.app.task_prompt_input.is_empty());
     assert_eq!(ui.app.check_command_input, "echo second");
     ui.app.task_prompt_input = "Project B draft".into();
-    ui.click(Role::Button, "Start a chat in mini-pricing");
+    ui.click(Role::Button, "Choose project");
+    ui.click(Role::MenuItem, "mini-pricing");
     assert_eq!(ui.app.task_prompt_input, "Project A draft");
     assert_eq!(ui.app.check_command_input, "echo first");
-    ui.click(Role::Button, "Start a chat in second");
+    ui.click(Role::Button, "Choose project");
+    ui.click(Role::MenuItem, "second");
     assert_eq!(ui.app.task_prompt_input, "Project B draft");
     assert!(ui.app.tasks.is_empty());
 }
@@ -382,24 +407,27 @@ fn ui_project_chats_keep_independent_drafts() {
 fn ui_chat_composer_timeline_and_inspector_stay_in_sync() {
     let tmp = tempdir().unwrap();
     let mut ui = make_harness(tmp.path().to_path_buf());
-    // The default desktop has three distinct, independently operable regions.
+    // Open tools on demand, keeping the composer available in both layouts.
+    assert!(ui.find(Role::Tab, "Diff").is_none());
+    ui.click(Role::Button, "Toggle changes and terminal");
     let left = ui.get(Role::Button, "New chat").center().0;
-    let center = ui.get(Role::Button, "Start Task").center().0;
+    let center = ui.get(Role::MultilineTextInput, "Prompt").center().0;
     let right = ui.get(Role::Tab, "Diff").center().0;
     assert!(left < center && center < right);
 
+    ui.click(Role::Button, "Add project");
     ui.click(Role::Button, "Init Demo Repo");
     ui.app.task_title_input.clear();
     let message = "Add discount cap 折扣上限\nKeep existing tests.";
     ui.app.task_prompt_input = message.to_owned();
     ui.frame();
-    ui.click(Role::Button, "Task settings");
+    ui.click(Role::Button, "Chat settings");
     assert!(ui.app.show_task_options);
     ui.click(Role::Button, "Toggle changes and terminal");
     assert!(ui.find(Role::Tab, "Diff").is_none());
     assert_eq!(ui.app.task_prompt_input, message);
     ui.click(Role::Button, "Toggle changes and terminal");
-    ui.click(Role::Button, "Start Task");
+    ui.click(Role::Button, "Send message");
     wait_until(
         &mut ui,
         Duration::from_secs(15),
@@ -427,10 +455,10 @@ fn ui_chat_composer_timeline_and_inspector_stay_in_sync() {
     );
     ui.resize(860, 580);
     assert!(ui.find(Role::Button, "New chat").is_none());
-    ui.click(Role::Button, "Toggle projects and chats");
+    ui.click(Role::Button, "Toggle agents and chats");
     assert!(ui.find(Role::Button, "New chat").is_some());
     assert!(ui.find(Role::Tab, "Checks").is_none());
-    assert!(ui.find(Role::Button, "Request Repair").is_some());
+    assert!(ui.find(Role::Button, "Send follow-up").is_some());
 }
 
 #[test]
@@ -537,12 +565,12 @@ fn ui_human_request_repair_steering_and_diff_filter() {
         &mut harness,
         Duration::from_secs(12),
         "awaiting approval before steering",
-        |h| h.find(Role::Button, "Request Repair").is_some(),
+        |h| h.find(Role::Button, "Send follow-up").is_some(),
     );
 
     harness.app.repair_instruction_input = "Add extra assertion for human audit".to_string();
     harness.frame();
-    harness.click(Role::Button, "Request Repair");
+    harness.click(Role::Button, "Send follow-up");
 
     wait_until(
         &mut harness,
@@ -563,6 +591,7 @@ fn ui_human_request_repair_steering_and_diff_filter() {
     );
 
     // Filter Diff Review to a single file.
+    harness.click(Role::Button, "Toggle changes and terminal");
     harness.click(Role::Tab, "Diff");
     let pricing_btn_name = harness
         .all(Role::Button)
@@ -727,8 +756,10 @@ fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
     let tmp = tempdir().unwrap();
     let mut harness = make_harness(tmp.path().to_path_buf());
 
+    harness.click(Role::Button, "Add project");
     harness.click(Role::Button, "Init Demo Repo");
-    harness.click(Role::Tab, "Terminal");
+    harness.click(Role::Button, "Toggle terminal");
+    assert!(harness.find(Role::Tab, "Terminal").is_some());
 
     harness.app.shell_command_input = "echo shell-ui-verified".to_string();
     harness.frame();

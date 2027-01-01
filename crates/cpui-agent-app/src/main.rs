@@ -37,6 +37,9 @@ fn window_options(app: &CpuiAgentApp) -> Options {
         .app_id("io.github.haotemans.Yi")
         .icon(brand::icon().clone())
         .appearance(app.appearance)
+        // Keep the OS title and icon for task switching, but draw the name only on hover.
+        .decorations(cfg!(target_os = "macos"))
+        .integrated_title_bar(cfg!(target_os = "macos"))
         .size(1280, 820)
         .min_size(860, 580)
         .centered()
@@ -67,6 +70,8 @@ mod tests {
 
         let initial = open();
         assert_eq!(initial.title, "易");
+        assert_eq!(initial.decorations, cfg!(target_os = "macos"));
+        assert_eq!(initial.integrated_title_bar, cfg!(target_os = "macos"));
         assert_eq!(initial.appearance, Appearance::System);
         assert_eq!(initial.icon.as_ref(), Some(brand::icon()));
 

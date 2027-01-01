@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use cpui::i18n::Message;
-use cpui::{App, Appearance, Color, IconName, Ui, t};
+use cpui::{App, Appearance, Color, Ui, t};
 use cpui_agent_orchestrator::{
     NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy, TaskRecord,
 };
@@ -30,7 +30,7 @@ use cpui_agent_workspace::{
     default_demo_check_command,
 };
 
-use crate::i18n::{self, choices};
+use crate::i18n;
 use crate::{brand, views};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,11 +195,12 @@ pub enum WorkbenchEvent {
 type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
-struct ProjectDraft {
+struct ComposerDraft {
     title: String,
     prompt: String,
     check_command: String,
     dependency: Option<String>,
+    reviewer: String,
 }
 
 pub struct CpuiAgentApp {
@@ -292,8 +293,10 @@ pub struct CpuiAgentApp {
     pub show_session_filter: bool,
     pub show_task_options: bool,
     pub show_timeline: bool,
-    pub collapsed_projects: HashSet<String>,
-    project_drafts: HashMap<String, ProjectDraft>,
+    pub collapsed_agents: HashSet<String>,
+    pub show_session_search: bool,
+    // A new chat belongs to the chosen worker and project. Follow-ups belong to the task.
+    composer_drafts: HashMap<(Option<String>, String), ComposerDraft>,
     repair_drafts: HashMap<String, String>,
     pub language: UiLanguage,
     pub appearance: Appearance,
@@ -323,6 +326,8 @@ impl CpuiAgentApp {
 
         let projects = loaded.projects.clone();
         let selected_project_id = loaded.selected_project_id.clone();
+        let saved_chat = loaded.settings.selected_chat_id.clone();
+        let saved_agent = loaded.settings.selected_agent_id.clone();
 
         let (repo_path_input, check_command_input) = projects
             .iter()
@@ -364,13 +369,23 @@ impl CpuiAgentApp {
         );
 
         let tasks = orchestrator.list_tasks();
-        let selected_task_id = tasks
-            .iter()
-            .rev()
-            .find(|task| {
-                selected_project_id.is_none() || task.repo_path == Path::new(&repo_path_input)
-            })
-            .map(|task| task.id.clone());
+        let composing = saved_chat.is_none() && saved_agent.is_some();
+        let selected = if composing {
+            None
+        } else {
+            tasks
+                .iter()
+                .filter(|task| {
+                    selected_project_id.is_none() || task.repo_path == Path::new(&repo_path_input)
+                })
+                .max_by_key(|task| (saved_chat.as_ref() == Some(&task.id), task.updated_at_ms))
+        };
+        let selected_task_id = selected.map(|task| task.id.clone());
+        let selected_worker_adapter = selected
+            .map(|task| task.worker_adapter_id.clone())
+            .or(saved_agent)
+            .filter(|id| adapter_infos.iter().any(|agent| agent.id == *id))
+            .unwrap_or_else(|| default_adapter_id.clone());
 
         let mut app = Self {
             data_dir: config.data_dir,
@@ -391,7 +406,7 @@ impl CpuiAgentApp {
             timeline_filter: TimelineFilter::All,
             selected_diff_file: None,
             adapter_infos,
-            selected_worker_adapter: default_adapter_id.clone(),
+            selected_worker_adapter,
             selected_reviewer_adapter: default_adapter_id,
             selected_dependency_task: None,
             max_concurrency,
@@ -442,15 +457,16 @@ impl CpuiAgentApp {
             sidebar_width,
             inspector_width: 364.0,
             sidebar_open: true,
-            inspector_open: true,
+            inspector_open: false,
             show_project_form: false,
             opening_project: false,
             raw_diff: false,
             show_session_filter: false,
             show_task_options: false,
             show_timeline: false,
-            collapsed_projects: HashSet::new(),
-            project_drafts: HashMap::new(),
+            collapsed_agents: HashSet::new(),
+            show_session_search: false,
+            composer_drafts: HashMap::new(),
             repair_drafts: HashMap::new(),
             language,
             appearance,
@@ -484,34 +500,61 @@ impl CpuiAgentApp {
     }
 
     fn activate_project(&mut self, project: &PersistedProject) {
-        if self.selected_project_id.as_deref() != Some(&project.id) {
-            if let Some(previous) = self.selected_project_id.take() {
-                self.project_drafts.insert(
-                    previous,
-                    ProjectDraft {
-                        title: std::mem::take(&mut self.task_title_input),
-                        prompt: std::mem::take(&mut self.task_prompt_input),
-                        check_command: std::mem::take(&mut self.check_command_input),
-                        dependency: self.selected_dependency_task.take(),
-                    },
-                );
-                let draft =
-                    self.project_drafts
-                        .remove(&project.id)
-                        .unwrap_or_else(|| ProjectDraft {
-                            check_command: project.default_check_command.clone(),
-                            ..ProjectDraft::default()
-                        });
-                self.task_title_input = draft.title;
-                self.task_prompt_input = draft.prompt;
-                self.check_command_input = draft.check_command;
-                self.selected_dependency_task = draft.dependency;
-            }
-            self.shell_pending_approval = None;
-            self.selected_project_id = Some(project.id.clone());
-        }
+        let worker = self.selected_worker_adapter.clone();
+        self.set_composer_context(Some(project), worker);
         self.repo_path_input = project.path.clone();
         self.inline_error = None;
+    }
+
+    fn set_composer_context(&mut self, project: Option<&PersistedProject>, worker: String) {
+        let project_id = project.map(|p| p.id.clone());
+        if self.selected_project_id == project_id && self.selected_worker_adapter == worker {
+            return;
+        }
+
+        let old = (
+            self.selected_project_id.take(),
+            std::mem::take(&mut self.selected_worker_adapter),
+        );
+        let next = (project_id, worker);
+        let previous = ComposerDraft {
+            title: std::mem::take(&mut self.task_title_input),
+            prompt: std::mem::take(&mut self.task_prompt_input),
+            check_command: std::mem::take(&mut self.check_command_input),
+            dependency: self.selected_dependency_task.take(),
+            reviewer: self.selected_reviewer_adapter.clone(),
+        };
+        // Keep the very first message when a repository is picked after typing.
+        let mut draft =
+            if old.0.is_none() && old.1 == next.1 && !self.composer_drafts.contains_key(&next) {
+                previous
+            } else {
+                self.composer_drafts.insert(old, previous);
+                self.composer_drafts.remove(&next).unwrap_or_default()
+            };
+        if draft.check_command.is_empty() {
+            draft.check_command = project
+                .map(|p| p.default_check_command.clone())
+                .unwrap_or_else(default_demo_check_command);
+        }
+        self.task_title_input = draft.title;
+        self.task_prompt_input = draft.prompt;
+        self.check_command_input = draft.check_command;
+        self.selected_dependency_task = draft.dependency;
+        if self.adapter_infos.iter().any(|a| a.id == draft.reviewer) {
+            self.selected_reviewer_adapter = draft.reviewer;
+        }
+        (self.selected_project_id, self.selected_worker_adapter) = next;
+        self.shell_pending_approval = None;
+    }
+
+    pub fn new_agent_chat(&mut self, worker: &str) {
+        if !self.adapter_infos.iter().any(|agent| agent.id == worker) {
+            return;
+        }
+        let project = self.selected_project().cloned();
+        self.set_composer_context(project.as_ref(), worker.to_owned());
+        self.new_thread();
     }
 
     fn focus_thread(&mut self, next: Option<String>) {
@@ -537,23 +580,37 @@ impl CpuiAgentApp {
     }
 
     pub fn select_task(&mut self, task_id: String) {
-        if let Some(task) = self.tasks.iter().find(|t| t.id == task_id)
-            && let Some(project) = self
-                .projects
-                .iter()
-                .find(|p| task.repo_path == Path::new(&p.path))
-            && Some(&project.id) != self.selected_project_id.as_ref()
-        {
-            let id = project.id.clone();
-            self.select_project(&id);
-        }
+        let Some(task) = self.tasks.iter().find(|t| t.id == task_id) else {
+            return;
+        };
+        let project = self
+            .projects
+            .iter()
+            .find(|p| task.repo_path == Path::new(&p.path))
+            .cloned();
+        let worker = task.worker_adapter_id.clone();
+        self.collapsed_agents.remove(&worker);
+        // A disabled worker's history is still readable. Never route a new message to it.
+        let available = self.adapter_infos.iter().any(|a| a.id == worker);
+        let composer_worker = if available {
+            worker
+        } else {
+            self.selected_worker_adapter.clone()
+        };
+        self.set_composer_context(project.as_ref(), composer_worker);
+        self.repo_path_input = project.map(|p| p.path).unwrap_or_default();
+        self.inline_error = None;
+        self.show_project_form = false;
         self.focus_thread(Some(task_id));
+        self.sync_meta();
     }
 
     pub fn new_thread(&mut self) {
         self.focus_thread(None);
+        self.collapsed_agents.remove(&self.selected_worker_adapter);
         self.show_task_options = false;
         self.inline_error = None;
+        self.sync_meta();
     }
 
     pub fn send_thread(&mut self) {
@@ -578,9 +635,7 @@ impl CpuiAgentApp {
             self.show_task_options = false;
             self.show_timeline = false;
             self.view_mode = ViewMode::SessionDetail;
-            if let Some(project) = &self.selected_project_id {
-                self.collapsed_projects.remove(project);
-            }
+            self.collapsed_agents.remove(&self.selected_worker_adapter);
         }
     }
 
@@ -599,7 +654,8 @@ impl CpuiAgentApp {
             .iter()
             .any(|a| a.id == self.selected_worker_adapter)
         {
-            self.selected_worker_adapter = "scripted-mvp".to_string();
+            let project = self.selected_project().cloned();
+            self.set_composer_context(project.as_ref(), "scripted-mvp".to_string());
         }
         if !self
             .adapter_infos
@@ -1237,6 +1293,7 @@ impl CpuiAgentApp {
             .map_err(|e| self.show_inline_error(i18n::task_error_message(e)))?;
 
         self.focus_thread(Some(task_id.clone()));
+        self.sync_meta();
         self.active_tab = DetailTab::DiffReview;
         self.selected_diff_file = None;
         self.inline_error = None;
@@ -1244,7 +1301,7 @@ impl CpuiAgentApp {
     }
 
     pub fn run_demo_mvp(&mut self) -> Result<String, String> {
-        self.selected_worker_adapter = "scripted-mvp".to_string();
+        self.new_agent_chat("scripted-mvp");
         self.selected_reviewer_adapter = "scripted-mvp".to_string();
         self.selected_dependency_task = None;
         self.init_demo_repo()?;
@@ -1311,6 +1368,7 @@ impl CpuiAgentApp {
             .map_err(i18n::task_error)?;
 
         self.focus_thread(Some(id1.clone()));
+        self.sync_meta();
         self.view_mode = ViewMode::FleetBoard;
         self.inline_error = None;
         self.pending_toasts.push(PendingToast {
@@ -1339,7 +1397,7 @@ impl CpuiAgentApp {
         }
     }
 
-    fn switch_language(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn switch_language(&mut self, ui: &mut Ui<'_>) {
         let next = match self.language {
             UiLanguage::SimplifiedChinese => UiLanguage::English,
             UiLanguage::English => UiLanguage::SimplifiedChinese,
@@ -1367,6 +1425,8 @@ impl CpuiAgentApp {
             Appearance::System => "system",
         };
         let settings = WorkspaceSettings {
+            selected_chat_id: self.selected_task_id.clone(),
+            selected_agent_id: Some(self.selected_worker_adapter.clone()),
             language: self.language,
             appearance: appearance_str.to_string(),
             sidebar_width: self.sidebar_width,
@@ -1545,95 +1605,6 @@ impl CpuiAgentApp {
                 || !self.inspector_open)
     }
 
-    fn render_top_bar(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        let width = ui.window_size().0;
-        ui.row()
-            .w_fill()
-            .px(12)
-            .py(5)
-            .gap(10)
-            .items_center()
-            .bg(t.surface)
-            .children(|ui| {
-                let sidebar = self.sidebar_visible(width);
-                if ui
-                    .button(t!("toggle-sidebar"))
-                    .icon(if sidebar {
-                        IconName::Sidebar
-                    } else {
-                        IconName::SidebarCollapsed
-                    })
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tooltip(t!("toggle-sidebar"))
-                    .clicked()
-                {
-                    self.sidebar_open = !sidebar;
-                    if self.sidebar_open && width < 1000.0 {
-                        self.inspector_open = false;
-                    }
-                }
-                let mut mode = self.view_mode;
-                ui.segmented(&mut mode)
-                    .aria_label(t!("nav-main"))
-                    .children(|s| {
-                        for (view, icon, label) in [
-                            (
-                                ViewMode::SessionDetail,
-                                IconName::MessageSquare,
-                                t!("thread-home"),
-                            ),
-                            (ViewMode::FleetBoard, IconName::Layers, t!("nav-board")),
-                            (ViewMode::Agents, IconName::Users, t!("nav-agents")),
-                            (ViewMode::AiBrowser, IconName::Compass, t!("nav-browser")),
-                        ] {
-                            s.item(view, &label).icon(icon).icon_only().tooltip(label);
-                        }
-                    });
-                self.view_mode = mode;
-                ui.spacer();
-                if ui
-                    .button(t!("switch-language"))
-                    .icon(IconName::Globe)
-                    .ghost()
-                    .small()
-                    .clicked()
-                {
-                    self.switch_language(ui);
-                }
-                let mut appearance = self.appearance;
-                if ui
-                    .select(&mut appearance, &choices(APPEARANCE_OPTIONS))
-                    .w(102)
-                    .small()
-                    .changed()
-                {
-                    self.appearance = appearance;
-                    ui.set_appearance(appearance);
-                    self.sync_meta();
-                }
-                if mode == ViewMode::SessionDetail
-                    && ui
-                        .button(t!("toggle-inspector"))
-                        .icon(if self.inspector_open {
-                            IconName::PanelRight
-                        } else {
-                            IconName::PanelRightToEditor
-                        })
-                        .icon_only()
-                        .ghost()
-                        .small()
-                        .tooltip(t!("toggle-inspector"))
-                        .clicked()
-                {
-                    self.inspector_open = !self.inspector_open;
-                }
-            });
-        ui.separator();
-    }
-
     fn render_main(&mut self, ui: &mut Ui<'_>) {
         match self.view_mode {
             ViewMode::FleetBoard => views::board::render_board(self, ui),
@@ -1686,7 +1657,7 @@ impl App for CpuiAgentApp {
 
         let t = ui.theme();
         ui.column().fill().bg(t.background).children(|ui| {
-            self.render_top_bar(ui);
+            views::titlebar::render(self, ui);
 
             if self.sidebar_visible(ui.window_size().0) {
                 let mut sidebar_w = self.sidebar_width;

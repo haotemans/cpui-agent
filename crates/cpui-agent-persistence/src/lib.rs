@@ -177,6 +177,11 @@ impl UiLanguage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
+    /// A missing pair in legacy files means "open the most recent chat".
+    #[serde(default)]
+    pub selected_chat_id: Option<String>,
+    #[serde(default)]
+    pub selected_agent_id: Option<String>,
     #[serde(default)]
     pub language: UiLanguage,
     pub appearance: String,
@@ -189,6 +194,8 @@ pub struct WorkspaceSettings {
 impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
+            selected_chat_id: None,
+            selected_agent_id: None,
             language: UiLanguage::default(),
             appearance: "system".to_string(),
             sidebar_width: 248.0,
@@ -427,6 +434,8 @@ mod tests {
             selected_project_id: Some("proj-1".to_string()),
             tasks: vec![sample_task("task-001", "awaiting_approval")],
             settings: WorkspaceSettings {
+                selected_chat_id: Some("task-001".into()),
+                selected_agent_id: Some("scripted-mvp".into()),
                 language: UiLanguage::English,
                 appearance: "dark".to_string(),
                 sidebar_width: 320.0,
