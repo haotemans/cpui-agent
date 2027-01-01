@@ -70,6 +70,8 @@ demo-title = Add discount cap and safe split_total validation
 demo-prompt = Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.
 demo-receipt-title = Add receipt formatter module and tests
 demo-receipt-prompt = Create receipt.py formatting totals and split shares with unittest coverage.
+demo-summary-title = Split the discounted total four ways
+demo-summary-prompt = Use the pricing module to take 20% off 1,000 cents, split the total evenly four ways, and test it.
 demo-report-title = Add cap & guard report integration tests
 demo-report-prompt = After { $id } merges, verify discount cap and split_total guard via report.py.
 fleet-launched = Launched demo fleet: { $first }, { $second }, { $third } (waiting on { $first })
@@ -107,7 +109,7 @@ reject-discard = Reject & Discard
 approval = Approval
 passed-badge = Checks PASSED (attempt { $attempt }, { $ms } ms)
 failed-badge = Checks FAILED (attempt { $attempt })
-request-repair = Request Repair
+request-repair = Send follow-up
 approve-merge = Approve & Merge
 tools = Tools
 timeline-empty = No matching timeline events
@@ -374,9 +376,27 @@ browser-io = I/O error: { $error }
 
 ## Conversation workspace
 
+window-minimize = Minimize
+window-maximize = Maximize
+window-restore = Restore window
+window-close = Close window
+choose-appearance = Appearance
+toggle-terminal = Toggle terminal
+close-search = Close search
+close-project = Hide project form
+expand-agent = Expand chats for { $agent }
+collapse-agent = Collapse chats for { $agent }
+new-agent-chat = New chat with { $agent }
+open-chat = Open { $title } ({ $id })
+history-only = Disabled. Chat history is still available.
+chat-native-agent = Native agent
+chat-changes = Changes ({ $count })
+chat-another-with = Start another chat with { $agent }
+agent-disabled-help = Enable agents to continue chatting
+
 new-thread = New chat
 thread-home = Chat
-toggle-sidebar = Toggle projects and chats
+toggle-sidebar = Toggle agents and chats
 toggle-inspector = Toggle changes and terminal
 add-project = Add project
 choose-folder = Choose folder
@@ -385,25 +405,19 @@ projects = Projects
 no-threads = No chats yet
 filter-chats = Filter by status
 search-chats = Search chats
-new-project-chat = Start a chat in { $name }
-start-with-repo = Open a Git repository to get started.
 intro-title = What would you like to build?
-intro-subtitle = Describe a change and review the result in its own Git worktree.
-intro-no-project = Choose a Git project or try a demo below.
-chat-draft = Describe a task, including any constraints…
-chat-user = You
-chat-settings = Task settings
+intro-no-project = Choose a project to start chatting, or try a demo.
+chat-draft = Message your agent…
+chat-settings = Chat settings
 chat-title = Title (optional)
 chat-title-hint = Defaults to the first line of your message
-chat-context = Isolated worktree
-chat-send = Start Task
+chat-send = Send message
 chat-details = Show timeline
 chat-messages = Back to chat
-chat-repair-placeholder = Describe what the worker should change…
-chat-draft-followup = Draft feedback while the agents work…
+chat-repair-placeholder = Continue the conversation…
+chat-draft-followup = Draft a follow-up while the agent works…
 chat-repair-later = Send after review
 chat-idle = Waiting for the agent…
-chat-attempt = Round { $attempt }
 chat-assignee = Worker agent
 pane-diff = Diff
 pane-shell = Terminal
@@ -422,11 +436,16 @@ terminal-attach-repair = Use { $id } in feedback
 open-settings = Configure agents
 prompt-empty = Write a task description first.
 
+chat-latest = Jump to latest message
+chat-activity = View activity
+chat-checks = Activity · { $count } checks
+
 ## Built-in demo conversation
 
 demo-inspecting = Inspecting pricing.py and test_pricing.py for “{ $title }”.
-demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total. Ready to check.
+demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total.
 demo-repairing = Updating split_total to reject non-positive values of parts.
+demo-repaired-complete = Updated split_total to raise ValueError when parts is zero or negative.
 demo-repaired = Updated split_total to raise ValueError when parts <= 0. Running checks again.
 demo-reviewing = Reviewing the changes in { $files } file(s) and the check results.
 demo-check-failed = { $error }. When parts <= 0, split_total should raise ValueError("parts must be positive").
@@ -439,7 +458,7 @@ chat-retry = Starting round { $attempt } with the reviewer's feedback
 chat-demo-agent = Scripted demo
 chat-fast-agent = Fast demo
 chat-open-repo = Choose project
-chat-keyboard = Ctrl+Enter to send
+chat-keyboard = Send message (Ctrl+Enter)
 diff-source = Show raw diff
 diff-rendered = Show code view
 diff-copy = Copy patch

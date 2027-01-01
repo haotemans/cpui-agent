@@ -1,4 +1,4 @@
-//! Native window identity. The workspace does not repeat the title or icon.
+//! One desktop identity shared by the operating system and the integrated title bar.
 
 use std::sync::OnceLock;
 

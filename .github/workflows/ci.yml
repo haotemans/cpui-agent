@@ -49,6 +49,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Record conversation layout previews
+        if: matrix.name == 'Windows' && github.event_name == 'workflow_dispatch'
+        env:
+          CPUI_UPDATE_SNAPSHOTS: "1"
+        run: cargo test -p cpui-agent-app --test conversation_layout
+      - name: Upload conversation layout previews
+        if: always() && matrix.name == 'Windows' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: yi-conversation-previews
+          path: crates/cpui-agent-app/tests/snapshots/windows/yi-*.png
+          if-no-files-found: warn
+          retention-days: 7
 
   linux-smoke:
     name: Linux Launch Smoke Test

@@ -16,7 +16,8 @@ fn open(data_dir: &Path) -> Harness<CpuiAgentApp> {
 }
 
 fn assert_no_repeated_brand(ui: &Harness<CpuiAgentApp>) {
-    assert!(ui.all(Role::Image).is_empty());
+    assert_eq!(ui.all(Role::Image).len(), 1);
+    assert!(ui.find(Role::Image, &brand::title()).is_some());
     assert!(
         ui.all(Role::Label)
             .iter()
@@ -41,11 +42,13 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert_eq!(ui.app.language, UiLanguage::SimplifiedChinese);
     assert_eq!(brand::title(), "易");
     assert_no_repeated_brand(&ui);
+    assert!(ui.find(Role::Button, "添加项目").is_some());
+    ui.click(Role::Button, "添加项目");
     assert!(ui.find(Role::Button, "打开仓库").is_some());
     assert!(ui.find(Role::Button, "运行演示").is_some());
     assert!(ui.find(Role::Button, "新会话").is_some());
-    assert!(ui.find(Role::Button, "发送任务").is_some());
-    assert!(ui.find(Role::Tab, "差异").is_some());
+    assert!(ui.find(Role::Button, "发送消息").is_some());
+    assert!(ui.find(Role::Tab, "差异").is_none());
     assert!(ui.app.task_title_input.is_empty());
     assert!(ui.app.task_prompt_input.is_empty());
 
@@ -68,7 +71,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
     ui.click(Role::RadioButton, "会话");
-    ui.click(Role::Tab, "终端");
+    ui.click(Role::Button, "显示或隐藏终端");
+    assert!(ui.find(Role::Tab, "终端").is_some());
     ui.app.shell_command_input = "git push --force --dry-run origin main".into();
     ui.frame();
     ui.click(Role::Button, "运行命令");
@@ -96,7 +100,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
 
     let mut ui = open(tmp.path());
     assert_eq!(brand::title(), "Yi");
-    assert!(ui.find(Role::Button, "Open Repo").is_some());
+    assert!(ui.find(Role::Button, "Add project").is_some());
     assert!(ui.find(Role::RadioButton, "Fleet Board").is_some());
     ui.app.task_title_input = "用户草稿 project α".into();
     ui.app.task_prompt_input = "Keep {prompt} unchanged".into();
@@ -158,6 +162,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
             .detail
             .contains("applying targeted repair from feedback")
     }));
+    ui.click(Role::Button, "显示或隐藏差异和终端");
     ui.click(Role::Tab, "检查");
     assert!(
         ui.all(Role::Label)
