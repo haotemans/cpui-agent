@@ -101,14 +101,13 @@ impl Models {
         } else if !draft.key_env.is_empty() {
             draft.set_session_key("");
         }
-        draft.validate()?;
+        // Validate credentials before testing or saving, including service changes.
+        draft.ready()?;
         Ok(draft)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
         let connection = self.candidate()?;
-        // Make a missing credential visible before the first user message.
-        connection.ready()?;
         let i = self.editing.unwrap_or(self.connections.len());
         if i < self.connections.len() {
             self.connections[i] = connection;

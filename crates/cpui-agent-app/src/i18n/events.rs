@@ -10,6 +10,11 @@ pub fn timeline_title(task: &TaskRecord, entry: &TimelineEntry) -> String {
     match title {
         "Task waiting on dependency" => t!("event-waiting"),
         "Task queued" => t!("event-queued"),
+        "Human requested targeted repair"
+            if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID =>
+        {
+            t!("event-followup")
+        }
         "Human requested targeted repair" => t!("event-repair"),
         "Resuming interrupted session" => t!("event-resuming"),
         "Approval granted" => t!("event-approved"),
@@ -63,6 +68,9 @@ pub fn timeline_title(task: &TaskRecord, entry: &TimelineEntry) -> String {
                 return title.to_owned();
             };
             let role = match role {
+                "Worker" if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID => {
+                    t!("app-title")
+                }
                 "Worker" => t!("worker"),
                 "Reviewer" => t!("reviewer"),
                 _ => return title.to_owned(),

@@ -733,7 +733,7 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     if (!native && !demo) || (!active && !awaiting && !reply && !failed && !interrupted) {
         if task.status != TaskStatus::Merging
             && ui
-                .button(t!("new-thread"))
+                .button(t!("chat-another"))
                 .icon(IconName::Edit)
                 .ghost()
                 .small()

@@ -94,13 +94,32 @@ fn render_inspector(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskR
 
 pub(super) fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     let t = ui.theme();
+    let native = task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID;
+    let has_review = task.timeline.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            TimelineKind::ReviewerMessage | TimelineKind::ReviewVerdict
+        )
+    });
     let mut filter = app.timeline_filter;
+    if !has_review && filter == TimelineFilter::Reviewer {
+        filter = TimelineFilter::All;
+    }
     ui.segmented(&mut filter).small().w_fill().children(|s| {
         s.item(TimelineFilter::All, t!("all"));
-        s.item(TimelineFilter::Worker, t!("worker"));
+        s.item(
+            TimelineFilter::Worker,
+            if native {
+                t!("app-title")
+            } else {
+                t!("worker")
+            },
+        );
         s.item(TimelineFilter::Tools, t!("tools"));
         s.item(TimelineFilter::Checks, t!("checks"));
-        s.item(TimelineFilter::Reviewer, t!("reviewer"));
+        if has_review {
+            s.item(TimelineFilter::Reviewer, t!("reviewer"));
+        }
         s.item(TimelineFilter::Approval, t!("approval"));
     });
     app.timeline_filter = filter;
@@ -145,6 +164,7 @@ pub(super) fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &Ta
                             .children(|ui| {
                                 let badge = ui.badge(match entry.kind {
                                     TimelineKind::System => t!("event-system"),
+                                    TimelineKind::WorkerMessage if native => t!("app-title"),
                                     TimelineKind::WorkerMessage => t!("worker"),
                                     TimelineKind::ReviewerMessage => t!("reviewer"),
                                     TimelineKind::ToolCall => t!("event-tool"),
