@@ -91,8 +91,12 @@ fn mvp_worker_fail_repair_pass_and_merge() {
     assert_eq!(awaiting.check_runs.len(), 2);
     assert!(!awaiting.check_runs[0].passed);
     assert_ne!(awaiting.check_runs[0].exit_code, 0);
+    assert!(awaiting.check_runs[0].stderr.contains("ZeroDivisionError"));
     assert!(awaiting.check_runs[1].passed);
     assert_eq!(awaiting.check_runs[1].exit_code, 0);
+    let verified = &awaiting.check_runs[1].stderr;
+    assert!(verified.contains("test_apply_discount_respects_cap"));
+    assert!(verified.contains("test_split_total_rejects_non_positive_parts"));
     assert!(
         awaiting
             .timeline

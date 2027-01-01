@@ -1537,8 +1537,10 @@ fn run_check_command(cwd: &Path, command: &str) -> Result<CheckEvidence, std::io
     let output = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        Command::new("cmd")
-            .args(["/C", command])
+        // cmd /S /C strips the outer quotes. Preserve inner quotes such as -p "test_*.py".
+        Command::new("cmd.exe")
+            .args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{command}\""))
             .current_dir(cwd)
             .creation_flags(CREATE_NO_WINDOW)
             .output()?

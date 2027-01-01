@@ -509,8 +509,10 @@ pub fn execute_shell_command(
     let mut cmd = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]).creation_flags(CREATE_NO_WINDOW);
+        let mut c = Command::new("cmd.exe");
+        c.args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{command}\""))
+            .creation_flags(CREATE_NO_WINDOW);
         c
     };
 
