@@ -35,7 +35,7 @@ The desktop uses CPUI 0.4.3 for the workspace, timeline, diff review, agent hub,
 | `crates/cpui-agent-tools` | AI workbench tools | GUI-free pure-Rust **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + native TLS, HTML-to-Reader parser, `@eN` interactive refs, form submission, JSON pretty-print, token-budgeted snapshots) |
 | `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
 | `crates/cpui-agent-workspace` | Workspace | Real Git worktree creation/isolation, diff inspection (`git diff` + intent-to-add), merge/discard lifecycle, and `DemoRepoFixture` (`mini-pricing`) |
-| `crates/cpui-agent-persistence` | Persistence | Backward-compatible atomic local JSON store (`workspace.json`) with `settings.language`, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
+| `crates/cpui-agent-persistence` | Persistence | Backward-compatible local JSON store (`workspace.json`) with atomic replacement per save, `settings.language`, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
 
 ## Working in Chat
 

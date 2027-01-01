@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -280,13 +281,14 @@ impl JsonFileStore {
     }
 
     pub fn save(&self, workspace: &PersistedWorkspace) -> Result<(), PersistenceError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let serialized = serde_json::to_string_pretty(workspace)?;
-        let tmp_path = self.path.with_extension("json.tmp");
-        fs::write(&tmp_path, serialized)?;
-        fs::rename(&tmp_path, &self.path)?;
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        // A private file per save prevents another writer from renaming our
+        // temporary file. Keep it beside the destination for an atomic replace.
+        let serialized = serde_json::to_vec_pretty(workspace)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(&serialized)?;
+        tmp.persist(&self.path).map_err(|err| err.error)?;
         Ok(())
     }
 }
@@ -434,6 +436,33 @@ mod tests {
         store.save(&ws).unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded, ws);
+    }
+
+    #[test]
+    fn concurrent_saves_publish_only_complete_snapshots() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("workspace.json");
+        let start = std::sync::Barrier::new(2);
+        let write = |id: &str| {
+            let store = JsonFileStore::new(path.clone());
+            let ws = PersistedWorkspace {
+                tasks: vec![sample_task(id, "awaiting_approval")],
+                ..PersistedWorkspace::default()
+            };
+            start.wait();
+            for _ in 0..8 {
+                store.save(&ws).unwrap();
+            }
+            ws
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| write("task-a"));
+            let second = write("task-b");
+            (first.join().unwrap(), second)
+        });
+        let final_state = JsonFileStore::new(path).load().unwrap();
+        assert!(final_state == a || final_state == b);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

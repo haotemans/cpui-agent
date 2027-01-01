@@ -51,7 +51,7 @@ Engineering guidelines and repository invariants for coding agents working on **
   - Use `cpui_agent_workspace::PYTHON_BIN` / `default_demo_check_command()` (`python` on Windows, `python3` on Unix) instead of hardcoding `python3`.
   - Keep `JsonFileStore::default_data_dir()` using `%LOCALAPPDATA%\cpui-agent` (with `%APPDATA%` / `%USERPROFILE%` fallbacks) on Windows and XDG/`$HOME/.local/share/cpui-agent` on Unix.
 - **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` (or terminate child processes on cancel in `ProcessJsonlAdapter`) so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
-- **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
+- **Atomic persistence & recovery:** Serialize snapshot creation and publication within an orchestrator. Write each save to its own temporary file beside `workspace.json` and atomically replace the destination. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
 
 ## 5. Cloud Builds & Local Debugging
 
