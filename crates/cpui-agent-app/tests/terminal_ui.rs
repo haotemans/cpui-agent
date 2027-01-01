@@ -192,7 +192,7 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
         format!("打开 {}（{}）", t.title, t.id)
     };
     let (one, two) = (open("task-001"), open("task-002"));
-    ui.click(Role::Button, "交给易");
+    ui.click(Role::Button, "继续交给易");
     ui.click(Role::Button, "开始接力");
     ui.click(Role::Button, &two);
     assert_ne!(terminal(&ui).process(), &first);
@@ -212,7 +212,7 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     preview(&mut ui, "yi-terminal-full");
     ui.click(Role::Button, "还原终端面板");
     ui.resize(860, 580);
-    let give = ui.get(Role::Button, "交给易").rect();
+    let give = ui.get(Role::Button, "继续交给易").rect();
     assert!(
         give.x + give.w <= 860.0 && give.y + give.h <= 580.0,
         "{give:?}"

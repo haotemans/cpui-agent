@@ -19,6 +19,11 @@ impl ExecutionControl {
         Self::default()
     }
 
+    /// Compare turn identity when a follow-up may already have started.
+    pub fn same_turn(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn pause(&self) {
         let (lock, cvar) = &*self.inner;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());

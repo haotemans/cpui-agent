@@ -2,160 +2,88 @@
 
 # 易 · Yi
 
-**多智能体协作编程工作台**
+易是一款极简的桌面编程助手。选好项目和模型就能开始对话。易负责保留上下文、读写文件、验证改动和接力终端。你决定何时把改动合入项目。
 
-在左侧管理项目和会话，在中间描述任务，在右侧查看差异、检查结果和终端。每个任务使用独立的 Git 工作树，改动由你确认后合并。
+默认简体中文。点标题栏的地球图标可以切换到 English。桌面端由 Rust 和 CPUI 0.4.3 实现。
 
-黑白双鱼图标和「易」只在系统标题栏显示一次。顶部导航只显示图标，悬停或用键盘聚焦时显示「会话」「任务看板」「智能体」或「AI 浏览器」。会话标题旁的状态标签显示当前进度。
+## 开始一次对话
 
-Yi lists each agent’s chats on the left. Open a conversation in the center and open diffs and checks on the right or a shared terminal below. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
+1. 在标题栏打开 **模型设置**，选择接口协议，填写服务地址、模型名称和可选的凭据。点击 **保存并使用**。
+2. 点击 **添加项目**，选择已有提交的 Git 仓库。在输入框描述目标，用 Ctrl+Enter 发送。会话以项目分组，按最近活动排序。
+3. 易会在独立的 Git 工作树中查看目录、搜索、读取和修改文件。你可以就同一份代码继续追问。没有文件变更时可以直接继续对话。
+4. 需要验证改动时，在会话设置中填写检查命令。仅填写你信任的命令。它在工作树里以你的系统权限运行，可能执行项目代码。检查失败时易会根据结果尝试修复，达到次数上限后停止。
+5. 在右侧查看差异和检查结果。确认后点击 **批准并合并**，或明确选择丢弃。基础分支有未提交的改动时合并会暂停。
 
-The black and white fish is the only brand mark in the title bar. Hover over it to see the app name. The system task switcher keeps the localized title. Hover over a navigation icon or move keyboard focus to it to see its name. The four icons open Chat, Fleet Board, Agents and AI Browser. The badge beside the chat title shows the current task status.
+无需密钥即可选择 **体验离线演示**。演示使用独立的示例项目、Git 和 Python，按预设步骤演示检查失败、修复和人工批准。普通项目不会在模型不可用时自动切到演示。
 
-The desktop opens in Simplified Chinese as **易**. Use the globe in the title bar to switch to English. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
+## 模型连接
 
-## CPUI desktop
+支持下面四类非流式 HTTP 推理接口。服务地址可填写 API 根地址或完整端点。服务商使用自定义路径前缀时，请保留该前缀。远程服务使用 HTTPS，本机回环地址也允许 HTTP。
 
-The desktop uses CPUI 0.4.3 for the workspace, timeline, diff review, agent hub, shell, browser and approval controls. The runtime, tools and orchestration expose GUI-free interfaces.
-
-## Product direction
-
-- **Yi Native Agent & Adaptive Prompting:** moves away from rigid persona roleplay (`"You are a ..."`) to reality-driven 4-part briefs (**Objective**, optional **Process**, **Observed Reality**, **Handling Issues**) calibrated to model capability (`Frontier (Astra / Low-Constraint)`, `Standard`, `Guided`). Runs natively as **Lead Advisor** or **Deputy (Co-Pilot)** alongside external agents.
-- **Bring-Your-Own-Agent (BYO-Agent) Hub:** auto-detect, edit install commands, stream installation logs, probe versions, enable/disable, or register any coding agent CLI (`pi`, `claude`, `codex`, `gemini`, `opencode`, `aider`, or custom scripts/binaries) without provider lock-in.
-- **Shared terminal** — Keep a live shell for each conversation. Hand the session to an agent, review proposed changes and take control back without restarting the running program.
-- **Built-in AI-designed Browser:** pure-Rust HTTP/HTTPS client (`ureq` + native TLS) with zero Electron/WebView — strips scripts/styles into a clean Reader view, assigns clickable `@e1`/`@e2` semantic element refs to links/forms, pretty-prints JSON, redacts cookie/auth headers, and exports token-budgeted AI snapshots straight into prompts or repairs.
-- **Multi-agent orchestration & human control:** 3-column Fleet Board, configurable `max_concurrency` (`1..=8`), `depends_on` DAG pipelines, fleet `pause_all` / `resume_all`, isolated Git worktrees, per-file filtered diffs, follow-up messages for human steering, interrupted session recovery, and explicit merge/reject approval gates.
-
-## Workspace crates
-
-| Crate | Layer | Responsibility |
+| 接口 | 地址示例 | 请求路径示例 |
 | --- | --- | --- |
-| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 chat workspace with agent groups, chronological conversations, a diff inspector and resizable terminal panel, Fleet Board, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Browser and `cpui-test` UI tests |
-| `crates/cpui-agent-runtime` | Agent runtime | `AgentAdapter` trait, `AgentEvent` protocol, `prompt` (4-part adaptive brief & `ModelCapabilityTier`), `NativeAgentAdapter` (`LeadAdvisor` / `Deputy`), `CliAgentAdapter`, `ProcessJsonlAdapter`, BYO-Agent `catalog` (detect/probe/install), `AdapterRegistry`, `ScriptedAdapter` and `TerminalPlanner` |
-| `crates/cpui-agent-tools` | AI workbench tools | Shared terminal (`portable-pty`, `vt100`, handoff controller), **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + native TLS, HTML-to-Reader parser, `@eN` interactive refs, form submission, JSON pretty-print, token-budgeted snapshots) |
-| `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
-| `crates/cpui-agent-workspace` | Workspace | Real Git worktree creation/isolation, diff inspection (`git diff` + intent-to-add), merge/discard lifecycle, and `DemoRepoFixture` (`mini-pricing`) |
-| `crates/cpui-agent-persistence` | Persistence | Backward-compatible local JSON store (`workspace.json`) with atomic replacement per save, `settings.language`, the last chat and worker selection, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
+| [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 及兼容服务 | `https://api.openai.com/v1` | `/v1/chat/completions` |
+| [Responses](https://developers.openai.com/api/docs/guides/text/) | `https://api.openai.com/v1` | `/v1/responses` |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `https://api.anthropic.com/v1` | `/v1/messages` |
+| [Ollama](https://docs.ollama.com/api/chat) | `http://127.0.0.1:11434` | `/api/chat` |
 
-## Working in Chat
+- 模型名称填写对应服务提供的 ID。可添加多个连接，在输入框旁切换。已提交的轮次保持原连接。使用有能力遵循 JSON 指令的模型才能可靠操作工具。
+- 认证可选择临时密钥或环境变量名。临时密钥只保留到应用退出，重启后需重新输入。环境变量请在启动易之前设置。无需认证时两项都留空。不要把密钥写进地址、模型名、指令或消息。
+- **测试连接** 会向所填服务发送一条简短的测试消息，可能产生费用。保存连接不会自动请求推理。
+- 工作时，所选服务会收到请求、必要的会话上下文、自定义指令和工具结果，可能包含代码和检查输出。选择可信服务并确认项目允许发送这些内容。敏感信息过滤只能降低泄露风险。
+- 易直接调用模型接口。旧版第三方智能体的历史对话可查看，不再加载其启动、安装或执行命令。旧配置只作为兼容数据保留。
 
-- **Left** — Expand an agent to see its chats, most recently updated first. The **+** beside the agent starts a new chat with that worker. Search by agent, project, title or message. Use the filter to find chats waiting for your review. Hover over a row for its full title, project and status.
-- **Center** — Select a Git project and worker in the composer. **Chat settings** holds the optional title, check command, reviewer and dependency. Send with the arrow or Ctrl+Enter (Cmd+Enter on macOS). The first line becomes the title if you leave it blank. Follow the worker and reviewer in the same conversation. **Show timeline** reveals the full event and tool history.
-- **Right** — Click the changed file count to inspect the diff. Use the panel icon to show or hide the tools. **Checks** and **Details** show verification output, branches and worktree paths. Check the displayed directory before running a command.
-- **Bottom** — Click the terminal icon to show or hide a live shell. Use **+** for another shell and the shell menu to switch, or expand the terminal to fill the workspace.
+## 和易接力同一个 Shell
 
-Drag the dividers to resize the panes. On narrow windows, opening one side hides the other.
+在标题栏打开终端，可以直接输入。已有会话默认使用自己的工作树。新会话使用项目根目录，没有项目时使用用户主目录。工作树不可用时可明确选择在项目根目录打开。
 
-Each chat uses one orchestrator task. Draft a follow-up while the worker runs, then send it after review to continue in the same worktree. Merging and discarding require an explicit decision. New-chat drafts are held in memory for each worker and project, and follow-ups for each chat. On restart, Yi restores the selected conversation or the agent for a new chat.
+1. 点击 **交给易**，写下目标，核对屏幕预览和当前模型，再点击 **开始接力**。在聊天里发送 `/终端 目标` 或 `/terminal goal` 也能打开新终端并预填目标，仍需确认。
+2. 易逐步读取经过裁剪和过滤的屏幕内容。只在空闲提示符自动输入有限的低风险命令，例如 `git status --short`。其他输入需要单步批准。遇到可识别的口令、验证码或确认提示时暂停，由你输入。
+3. 点击 **接回** 或直接输入即可夺回控制权。目录、变量和前台程序保持不变。切换会话、切换终端或隐藏面板都会取消接力。终止终端或退出应用会结束相应进程。
 
-## Sharing a terminal with an agent
+目标、已提交的提议和屏幕摘要会发给所选模型。后续输出也可能包含敏感内容，处理凭据前请先接回。终端按键、实时屏幕和授权状态不会写入会话存档。**命令** 页保留独立的单次命令执行和结果引用功能。
 
-1. Open **Terminal** from the title bar. Type directly in PowerShell on Windows or the interactive shell on Unix. The shell starts in the selected chat’s worktree. A new chat uses the project root, or your home folder if you have no project. When a worktree is unavailable, you can explicitly open the project root.
-2. Click **Hand off to AI**, choose Codex or Claude Code, describe what to do and check the preview before clicking **Start**. The matching CLI must be installed on `PATH` and signed in. For an offline walkthrough, choose **Local demo** to run `pwd` and `echo` without a model. You can also type `/terminal <goal>` or `/终端 <目标>` in chat to prepare a new terminal for the same conversation. This opens the goal editor and waits for confirmation.
-3. The agent can run short inspection commands such as `git status --short` or `git diff --stat` and see the result before proposing the next step. A command outside the automatic list, a repeated command or input to another program needs approval for that one line. Review the current prompt and exact proposed input. On recognized password, code or confirmation prompts, control returns to you. Enter the answer in the terminal, then explicitly resume when ready. Each handoff allows up to 16 planner decisions.
-4. **Take over** or type directly to reclaim the shell. The directory, variables and foreground process stay alive. Use Ctrl+C with no selection to interrupt the program. With a selection it copies the text. Hiding the panel or switching tabs or chats stops delegation and leaves the process running. **Terminate** ends that terminal. Live shells end when Yi exits.
+## Windows 下载与调试
 
-Each planner call shares your goal, previous proposed lines that were sent, and up to 8 KiB of the current screen after best-effort masking. The preview lets you check for anything private. Output from later steps can include sensitive data too. Manual input and approved lines run with your account’s normal permissions. Treat the shell as a live process with access to your normal files and commands. Only terminals opened inside Yi support this handoff. Separate task workers and external terminal windows keep their own processes.
-
-For single commands with policy checks, use **Commands**. Pick the worktree or project and policy, run or cancel a command, and attach its output to a chat. Each command starts a new process.
-
-## Quick start
-
-The desktop app opens in Simplified Chinese by default. Click the globe to change the language. Its tooltip shows **English** or **简体中文**. The app saves your choice in `workspace.json` for the current data directory. Existing tasks, command output and code diffs stay in their original language.
-
-Build and test only in the cloud. For local debugging on Windows, use PowerShell and an authenticated GitHub CLI (`gh`) to download the **Build Windows EXE** artifact for the checked-out commit. The demo also needs Git and Python on `PATH`.
+从 [Build Windows EXE](https://github.com/haotemans/cpui-agent/actions/workflows/build-windows.yml) 下载指定提交的 `yi-windows-x64`，或在已登录 GitHub CLI 的仓库根目录运行下面的 PowerShell。脚本检查 SHA-256。编译和测试都在 GitHub Actions 完成，本机只运行下载的程序。
 
 ```powershell
 $sha = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw "Run this from the repository root" }
 $runId = gh run list --workflow build-windows.yml --commit $sha --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'
 if ($LASTEXITCODE -ne 0 -or !$runId) { throw "No successful Windows build found for $sha" }
-
 $out = ".\dist\windows-$runId"
-if (Test-Path $out) { throw "Choose a fresh folder to avoid overwriting $out" }
+if (Test-Path -LiteralPath $out) { throw "Choose a fresh output folder" }
 .\tools\download-windows-exe.ps1 -RunId $runId -OutDir $out
-if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+yi\.exe$' -Quiet)) {
-    throw "Missing executable checksum"
-}
-& "$out\yi.exe" --demo --data-dir "$PWD\dist\demo-$runId"
+& "$out\yi.exe" --data-dir "$PWD\dist\debug-$runId"
 ```
 
-Optional CLI flags:
+| 启动参数 | 用途 |
+| --- | --- |
+| `--data-dir <path>` | 指定数据和工作树目录。默认使用 Windows 的 `%LOCALAPPDATA%\cpui-agent` 或 Unix 的 `$XDG_DATA_HOME/cpui-agent`、`~/.local/share/cpui-agent` |
+| `--demo` | 初始化或重置演示仓库并运行一个离线示例。建议使用临时数据目录 |
+| `--demo-chats` | 启动三个离线示例会话。须同时指定尚不存在的 `--data-dir`，不能与 `--demo` 共用 |
+| `--terminal` | 启动时打开终端 |
 
-- `--data-dir <path>` — override the default local state and worktrees directory (`$XDG_DATA_HOME/cpui-agent` or `~/.local/share/cpui-agent` on Linux/macOS; `%LOCALAPPDATA%\cpui-agent` on Windows).
-- `--terminal` — open the interactive terminal at launch. This never starts an AI handoff.
-- `--demo-chats --data-dir <new directory>` — start three independent sample chats across two scripted agents. Choose a new folder under an existing parent. Reopen the same preview with just `--data-dir` to keep its state.
-- `--demo` — bootstrap the `mini-pricing` demo repository and immediately start the scripted Worker/Reviewer MVP task.
+## 仓库结构
 
-## Repository structure
+| 目录 | 职责 |
+| --- | --- |
+| `crates/cpui-agent-app` | 桌面会话、模型设置、差异、终端、浏览器和双语界面 |
+| `crates/cpui-agent-runtime` | 易的对话循环、模型协议、文件工具、接力提议与离线演示 |
+| `crates/cpui-agent-orchestrator` | 后台调度、按轮绑定模型、检查、重试和人工批准 |
+| `crates/cpui-agent-workspace` | Git 工作树、差异、合并和丢弃 |
+| `crates/cpui-agent-persistence` | `workspace.json` 原子存储、历史兼容和中断恢复 |
+| `crates/cpui-agent-tools` | 交互式 PTY、输入审批、单次命令和网页读取 |
+| `crates/test-support` | 仅供云端测试使用的回环模型服务 |
+| `.github/workflows`、`tools` | 云端测试、桌面截图、Windows 打包及下载工具 |
 
-```text
-cpui-agent/
-├── .github/workflows/
-│   ├── build-windows.yml   # Cloud build, package, upload & release Windows yi.exe
-│   └── ci.yml              # Tests, Clippy, Xvfb smoke test & manual UI previews
-├── crates/
-│   ├── cpui-agent-app/          # Yi binary, CPUI desktop shell, app icons & UI tests
-│   ├── cpui-agent-orchestrator/ # Multi-session coordinator, scheduler & live adapter sync
-│   ├── cpui-agent-persistence/  # Atomic local JSON store & interruption recovery
-│   ├── cpui-agent-runtime/      # Adaptive prompts, Native Agent, BYO-Agent catalog & CLI/JSONL adapters
-│   ├── cpui-agent-tools/        # Shared terminal, AI Shell & AI Browser engines
-│   └── cpui-agent-workspace/    # Isolated Git worktrees, diff, merge & demo fixture
-├── tools/                  # Download & verification scripts (see tools/README.md)
-├── AGENTS.md               # Engineering guidelines & invariants for coding agents
-├── Cargo.toml              # Workspace manifest & dev/release profiles
-├── README.md
-└── rustfmt.toml            # Canonical Rust 2024 formatting config
-```
+## 后续方向
 
-## Cloud Windows `.exe` build & download
+- [x] 一个原生智能体，按项目组织持续会话
+- [x] 可切换的本机与远程模型连接
+- [x] 文件工具、可选检查、人工合并和双向终端接力
+- [ ] 改进长会话的上下文选择和压缩
+- [ ] 逐步显示模型回复和工具进度
 
-GitHub Actions builds the Windows x64 GUI executable on `windows-latest` via `.github/workflows/build-windows.yml`. An authorized Linux cloud runner can also cross-compile it with `tools/build-windows-cross.sh`. For debugging a particular commit, follow the [quick start](#quick-start) to avoid the download scripts' automatic fallback to an older release.
-
-- **Browser (Releases):** Open **Releases → latest `v*` release** and download `yi.exe` or `yi-windows-x64.zip` (plus `SHA256SUMS.txt`).
-- **Browser (Actions):** Open **Actions → Build Windows EXE → successful run for your commit → Artifacts → `yi-windows-x64`**.
-- **PowerShell (Windows):**
-  ```powershell
-  # Download the latest successful build on main into a fresh directory
-  .\tools\download-windows-exe.ps1 -OutDir .\dist\windows-latest
-  # Alternatively, select a specific release
-  .\tools\download-windows-exe.ps1 -Release v0.1.0-mvp -OutDir .\dist\windows-mvp
-  ```
-- **Bash (Linux / macOS / Git Bash):**
-  ```bash
-  ./tools/download-windows-exe.sh --release latest
-  ```
-- **Earlier builds** published as `cpui-agent-windows-x64` still download as `cpui-agent.exe`. Both scripts print the verified path and require an empty or new output directory.
-- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `yi.exe`, `yi-windows-x64.zip`, and `SHA256SUMS.txt` when GitHub Actions runners are enabled.
-
-## MVP milestone
-
-Demonstrated end-to-end in the CPUI desktop application with `ScriptedAdapter` and the `mini-pricing` Git repository fixture:
-
-1. Create an isolated Git worktree and branch (`cpui-agent/task-NNN`) for each task. Within Yi, tasks sharing a Git directory take turns updating its worktree records. Their agents and checks can still run in parallel.
-2. Assign a worker and a reviewer; stream messages and tool calls into the task timeline.
-3. Run the actual `python3 -m unittest` checks; show Attempt #1 failure (`ZeroDivisionError`) and let the reviewer request a targeted repair.
-4. Re-run the checks after Attempt #2 repair and show passing evidence alongside the final unified diff.
-5. Wait for explicit human approval (`Approve & Merge` or `Reject & Discard`) before touching the base branch.
-
-## Roadmap
-
-- [x] Initialize the CPUI desktop application and verify it launches.
-- [x] Define the agent adapter and event contracts.
-- [x] Implement task lifecycle and worktree isolation.
-- [x] Prove the worker/reviewer MVP with a scripted adapter.
-- [x] Build the CPUI task workspace, session timeline, and diff review.
-- [x] Group conversations by agent, restore the selected chat, and open tools on demand.
-- [x] Build multi-agent Fleet Board, concurrency scheduler, DAG dependencies, human steering, and interrupted session recovery.
-- [x] Implement Pi-compatible subprocess JSONL adapter (`ProcessJsonlAdapter`) and multi-adapter registry.
-- [x] Add BYO-Agent Hub (auto-detect, install, probe, custom registration) with universal `CliAgentAdapter`.
-- [x] Add Yi Native Agent (`Lead Advisor` / `Deputy`) and reality-driven 4-part capability-adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`).
-- [x] Share live terminals between users and agents with one-step approval and instant takeover.
-- [x] Build integrated pure-Rust AI-designed Shell and AI-designed Browser inside CPUI.
-
-## References
-
-- Pi — composable coding-agent experience
-- Orca — desktop parallel coding workflow
-- T3 Code — desktop agent sessions and workspace organization
-- CPUI — native CPU-rendered immediate-mode Rust UI framework (`DEEIX-AI/cpui`)
+开发约定见 [AGENTS.md](AGENTS.md)，下载工具说明见 [tools/README.md](tools/README.md)。

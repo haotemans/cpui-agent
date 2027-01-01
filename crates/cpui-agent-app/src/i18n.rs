@@ -1,10 +1,10 @@
-//! Only the desktop UI translates text. Commands, diffs and external agent output stay verbatim.
+//! Only the desktop UI translates text. Commands, diffs and model output stay verbatim.
 
 mod events;
 
 use std::sync::Once;
 
-pub use events::{chat_detail, notification, review_summary, timeline_detail, timeline_title};
+pub use events::{chat_detail, notification, timeline_detail, timeline_title};
 
 use cpui::i18n::{Message, Translations};
 use cpui::t;

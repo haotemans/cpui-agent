@@ -106,6 +106,9 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
         return detail.to_owned();
     }
     match entry.title.as_str() {
+        "Task queued" if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID => {
+            task.repo_path.display().to_string()
+        }
         "Task queued" | "Task waiting on dependency" => {
             let mut summary = t!(
                 "detail-queued",
@@ -152,7 +155,7 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
 }
 
 // The demo adapters emit fixed English narration. Localize only their known lines here.
-// Full timeline entries, external agents' output, and the user's own text are left intact.
+// Full timeline entries, model output, and the user's own text are left intact.
 pub fn chat_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     let adapter = match entry.kind {
         TimelineKind::WorkerMessage => &task.worker_adapter_id,

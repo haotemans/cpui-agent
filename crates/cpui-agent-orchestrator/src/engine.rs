@@ -861,7 +861,13 @@ impl Orchestrator {
                 .controls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            controls.remove(task_id);
+            // A new turn may have been submitted as soon as the reply was displayed.
+            if controls
+                .get(task_id)
+                .is_some_and(|current| current.same_turn(&control))
+            {
+                controls.remove(task_id);
+            }
         }
         self.persist_all();
     }
