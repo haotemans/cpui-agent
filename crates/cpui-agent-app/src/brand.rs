@@ -18,7 +18,7 @@ pub fn icon() -> &'static Bitmap {
 }
 
 /// Keep the desktop mark upright. In a conversation each active agent brings
-/// its stroke to the right, with the same center and no idle animation.
+/// its fish to the right, with the same center and no idle animation.
 pub(crate) fn toolbar_icon(status: Option<&TaskStatus>) -> (&'static Bitmap, Message<'static>) {
     static WORKER: OnceLock<Bitmap> = OnceLock::new();
     static REVIEWER: OnceLock<Bitmap> = OnceLock::new();
@@ -34,7 +34,7 @@ pub(crate) fn toolbar_icon(status: Option<&TaskStatus>) -> (&'static Bitmap, Mes
     }
 }
 
-// Rotate whole pixels so the diagonal gap stays sharp. Cache both directions.
+// Rotate whole pixels so the fine outer rim stays sharp. Cache both directions.
 fn quarter_turn(clockwise: bool) -> Bitmap {
     let original = icon();
     let (w, h) = original.size();
@@ -73,7 +73,7 @@ mod tests {
             let image = Bitmap::from_png(&ico[offset..offset + len]).unwrap();
             assert_eq!(image.size(), (size, size));
             assert!(image.rgba()[3] < 32, "expected a transparent corner");
-            // The two strokes share a center. Allow for rounding at antialiased edges.
+            // Allow for rounding along the rotationally symmetric silhouette.
             let pixels = image.rgba().as_chunks::<4>().0;
             assert!(
                 pixels
@@ -82,11 +82,19 @@ mod tests {
                     .all(|(a, b)| a[3].abs_diff(b[3]) <= 12),
                 "asymmetric silhouette at {size} px"
             );
-            let sample = |y: u32| pixels[((y * size / 256) * size + size / 2) as usize];
-            assert!(sample(128)[3] < 64, "diagonal gap filled at {size} px");
-            let (teal, blue) = (sample(76), sample(180));
-            assert!(teal[3] > 220 && blue[3] > 220);
-            assert!(teal[1] > blue[1] && teal[2] < blue[2]);
+            assert!(
+                pixels.iter().all(|[r, g, b, _]| r == g && g == b),
+                "unexpected color in the monochrome mark at {size} px"
+            );
+            // Both fish and their contrasting leaf-shaped inlays must stay legible.
+            let tone = |x: u32, y: u32| {
+                let pixel = pixels[((y * size / 256) * size + x * size / 256) as usize];
+                assert!(pixel[3] > 220, "unexpected transparency at {size} px");
+                pixel[0]
+            };
+            assert!(tone(128, 46) > 220 && tone(104, 91) < 35);
+            assert!(tone(128, 210) < 35 && tone(152, 165) > 220);
+            assert!(pixels[(size * size / 2 + size / 2) as usize][3] > 240);
             if size == 256 {
                 assert!(icon() == &image);
             }
@@ -94,15 +102,15 @@ mod tests {
     }
 
     #[test]
-    fn handoff_rotates_the_same_two_strokes_around_one_center() {
+    fn handoff_rotates_the_same_two_fish_around_one_center() {
         let (worker, _) = toolbar_icon(Some(&TaskStatus::WorkerRunning { attempt: 1 }));
         let (reviewer, _) = toolbar_icon(Some(&TaskStatus::ReviewerRunning { attempt: 1 }));
         assert_ne!(worker, icon());
         assert_ne!(worker, reviewer);
-        // The worker brings the teal stroke to the right, the reviewer the blue stroke.
-        let right = 128 * 256 + 180;
-        let green_on_right = |mark: &Bitmap| mark.rgba()[right * 4 + 1];
-        assert!(green_on_right(worker) > green_on_right(reviewer));
+        // The worker brings the white fish to the right, the reviewer the black fish.
+        let right = 128 * 256 + 208;
+        assert!(worker.rgba()[right * 4] > 220);
+        assert!(reviewer.rgba()[right * 4] < 35);
         assert!(
             worker.rgba().as_chunks::<4>().0.iter().rev().eq(reviewer
                 .rgba()
