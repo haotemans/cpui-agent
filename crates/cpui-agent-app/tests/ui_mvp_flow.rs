@@ -478,9 +478,23 @@ fn ui_human_request_repair_steering_and_diff_filter() {
         harness.app.selected_diff_file.as_deref(),
         Some("pricing.py")
     );
-    let labels: Vec<String> = harness
-        .all(Role::Label)
+    // Chat still describes the follow-up in test_pricing.py. Only the patch is filtered.
+    let divider = harness
+        .all(Role::Splitter)
+        .iter()
+        .map(|s| s.center().0)
+        .reduce(f32::max)
+        .unwrap();
+    let labels = harness.all(Role::Label);
+    assert!(labels.iter().any(|el| {
+        el.center().0 < divider
+            && el
+                .name()
+                .is_some_and(|text| text.contains("Add extra assertion for human audit"))
+    }));
+    let labels: Vec<String> = labels
         .into_iter()
+        .filter(|el| el.center().0 > divider)
         .filter_map(|el| el.name().map(str::to_string))
         .collect();
     assert!(labels.iter().any(|l| l.contains("def split_total")));
@@ -621,7 +635,16 @@ fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
 
     harness.app.shell_command_input = "echo shell-ui-verified".to_string();
     harness.frame();
+    let run = harness.get(Role::Button, "Run Command").rect();
+    assert!(
+        run.x + run.w <= 1280.0 && run.y + run.h <= 820.0,
+        "Run Command outside the window: {run:?}"
+    );
     harness.click(Role::Button, "Run Command");
+    assert!(
+        harness.app.shell_running_id.is_some() || !harness.app.shell_blocks.is_empty(),
+        "Run Command did not submit the input at {run:?}"
+    );
 
     wait_until(
         &mut harness,

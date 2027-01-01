@@ -1613,6 +1613,12 @@ impl App for CpuiAgentApp {
             self.window_initialized = true;
         }
 
+        // Keep notifications away from the terminal input and the approval controls.
+        ui.set_toast_position(cpui::ToastPosition::TopCenter);
+        ui.set_toast_insets(cpui::Edges {
+            top: 92.0,
+            ..cpui::Edges::default()
+        });
         self.drain_events(ui);
 
         let t = ui.theme();
