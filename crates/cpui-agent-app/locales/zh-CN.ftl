@@ -434,11 +434,15 @@ terminal-attach-repair = 将 { $id } 附加到反馈
 open-settings = 配置智能体
 prompt-empty = 请先填写任务内容。
 
+chat-activity = 查看执行过程
+chat-checks = 执行过程 · { $count } 次检查
+
 ## Built-in demo conversation
 
 demo-inspecting = 正在检查 pricing.py 和 test_pricing.py，准备处理「{ $title }」。
 demo-implemented = 已在 pricing.py 加入 max_discount_cents 上限，并为折扣和 split_total 补充测试，准备运行检查。
 demo-repairing = 正在修复 split_total，让它拒绝小于或等于零的份数。
+demo-repaired-complete = 已修复 split_total。现在 parts 小于或等于 0 时会抛出 ValueError。
 demo-repaired = 已修复 split_total，在 parts <= 0 时抛出 ValueError，正在重新运行检查。
 demo-reviewing = 正在审查 { $files } 个文件的改动和检查结果。
 demo-check-failed = { $error }。当 parts <= 0 时，split_total 应抛出 ValueError("parts must be positive")。

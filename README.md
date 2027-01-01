@@ -8,11 +8,11 @@
 
 黑白双鱼图标和「易」只在系统标题栏显示一次。顶部导航只显示图标，悬停或用键盘聚焦时显示「会话」「任务看板」「智能体」或「AI 浏览器」。会话标题旁的状态标签显示当前进度。
 
-Yi keeps project sessions on the left, the conversation in the center and diffs, checks and a terminal on the right. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
+Yi lists each agent’s chats on the left. Open a conversation in the center and bring up diffs, checks or the terminal on the right when needed. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
 
-The native title bar shows Yi’s name and black and white fish icon. Hover over a navigation icon or move keyboard focus to it to see its name. The four icons open Chat, Fleet Board, Agents and AI Browser. The badge beside the chat title shows the current task status.
+The black and white fish is the only brand mark in the title bar. Hover over it to see the app name. The system task switcher keeps the localized title. Hover over a navigation icon or move keyboard focus to it to see its name. The four icons open Chat, Fleet Board, Agents and AI Browser. The badge beside the chat title shows the current task status.
 
-The desktop opens in Simplified Chinese as **易**. Choose **English** in the toolbar for the English interface. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
+The desktop opens in Simplified Chinese as **易**. Use the globe in the title bar to switch to English. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
 
 ## CPUI desktop
 
@@ -24,32 +24,32 @@ The desktop uses CPUI 0.4.3 for the workspace, timeline, diff review, agent hub,
 - **Bring-Your-Own-Agent (BYO-Agent) Hub:** auto-detect, edit install commands, stream installation logs, probe versions, enable/disable, or register any coding agent CLI (`pi`, `claude`, `codex`, `gemini`, `opencode`, `aider`, or custom scripts/binaries) without provider lock-in.
 - **Built-in AI-designed Shell:** structured command blocks scoped to the selected Git worktree or project root, safety policy guardrails (`Safe Read-Only` / `Workspace Scoped` / `Unrestricted`), automatic secret redaction, live streaming/cancel, and 1-click handoff to task prompts or repair steering.
 - **Built-in AI-designed Browser:** pure-Rust HTTP/HTTPS client (`ureq` + native TLS) with zero Electron/WebView — strips scripts/styles into a clean Reader view, assigns clickable `@e1`/`@e2` semantic element refs to links/forms, pretty-prints JSON, redacts cookie/auth headers, and exports token-budgeted AI snapshots straight into prompts or repairs.
-- **Multi-agent orchestration & human control:** 3-column Fleet Board, configurable `max_concurrency` (`1..=8`), `depends_on` DAG pipelines, fleet `pause_all` / `resume_all`, isolated Git worktrees, per-file filtered diffs, `Request Repair` human steering, interrupted session recovery, and explicit merge/reject approval gates.
+- **Multi-agent orchestration & human control:** 3-column Fleet Board, configurable `max_concurrency` (`1..=8`), `depends_on` DAG pipelines, fleet `pause_all` / `resume_all`, isolated Git worktrees, per-file filtered diffs, follow-up messages for human steering, interrupted session recovery, and explicit merge/reject approval gates.
 
 ## Workspace crates
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 chat workspace with a project sidebar, task conversation, diff and terminal pane, Fleet Board, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Browser and `cpui-test` UI tests |
+| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 chat workspace with agent groups, chronological conversations, an on-demand diff and terminal pane, Fleet Board, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Browser and `cpui-test` UI tests |
 | `crates/cpui-agent-runtime` | Agent runtime | `AgentAdapter` trait, `AgentEvent` protocol, `prompt` (4-part adaptive brief & `ModelCapabilityTier`), `NativeAgentAdapter` (`LeadAdvisor` / `Deputy`), `CliAgentAdapter`, `ProcessJsonlAdapter`, BYO-Agent `catalog` (detect/probe/install), `AdapterRegistry`, and `ScriptedAdapter` |
 | `crates/cpui-agent-tools` | AI workbench tools | GUI-free pure-Rust **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + native TLS, HTML-to-Reader parser, `@eN` interactive refs, form submission, JSON pretty-print, token-budgeted snapshots) |
 | `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
 | `crates/cpui-agent-workspace` | Workspace | Real Git worktree creation/isolation, diff inspection (`git diff` + intent-to-add), merge/discard lifecycle, and `DemoRepoFixture` (`mini-pricing`) |
-| `crates/cpui-agent-persistence` | Persistence | Backward-compatible local JSON store (`workspace.json`) with atomic replacement per save, `settings.language`, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
+| `crates/cpui-agent-persistence` | Persistence | Backward-compatible local JSON store (`workspace.json`) with atomic replacement per save, `settings.language`, the last chat and worker selection, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
 
 ## Working in Chat
 
-- **Left** — Open a Git repository, search chats, or click **+** beside a project to start a task there. Each chat is one existing orchestrator task with its own worktree.
-- **Center** — Describe a change and choose a worker. **Task settings** contains the optional title, check command, reviewer and dependency. Click **Start Task** or press Ctrl+Enter (Cmd+Enter on macOS). The first line becomes the title if you leave it blank. **Show timeline** reveals the full event and tool history.
-- **Right** — Browse the numbered **Diff** or choose one file. The code button switches to the raw Git patch. The copy button copies the current selection. **Terminal** runs guarded commands and can attach output to a draft. Check the displayed directory before running a command. **Checks** and **Details** show verification output, branches and worktree paths.
+- **Left** — Expand an agent to see its chats, most recently updated first. The **+** beside the agent starts a new chat with that worker. Search by agent, project, title or message. Use the filter to find chats waiting for your review. Hover over a row for its full title, project and status.
+- **Center** — Select a Git project and worker in the composer. **Chat settings** holds the optional title, check command, reviewer and dependency. Send with the arrow or Ctrl+Enter (Cmd+Enter on macOS). The first line becomes the title if you leave it blank. Follow the worker and reviewer in the same conversation. **Show timeline** reveals the full event and tool history.
+- **Right** — Click the changed file count to inspect the diff or the terminal icon to run guarded commands. Use the panel icon to show or hide the tools. **Checks** and **Details** show verification output, branches and worktree paths. Check the displayed directory before running a command.
 
-Drag either divider to resize the panes. The outer toolbar buttons hide or restore them. On narrow windows, opening one side hides the other.
+Drag the dividers to resize the panes. On narrow windows, opening one side hides the other.
 
-You can draft feedback while the worker runs. Once review completes, use **Request Repair** to continue in the same worktree. Merging or discarding still requires an explicit decision. Drafts are kept in memory while you switch between projects and tasks.
+Each chat uses one orchestrator task. Draft a follow-up while the worker runs, then send it after review to continue in the same worktree. Merging and discarding require an explicit decision. New-chat drafts are held in memory for each worker and project, and follow-ups for each chat. On restart, Yi restores the selected conversation or the agent for a new chat.
 
 ## Quick start
 
-The desktop app opens in Simplified Chinese by default. Click **English** in the top toolbar to switch to English, or **简体中文** to switch back. The app saves your choice in `workspace.json` for the current data directory. Existing tasks, command output and code diffs stay in their original language.
+The desktop app opens in Simplified Chinese by default. Click the globe to change the language. Its tooltip shows **English** or **简体中文**. The app saves your choice in `workspace.json` for the current data directory. Existing tasks, command output and code diffs stay in their original language.
 
 Build and test only in the cloud. For local debugging on Windows, use PowerShell and an authenticated GitHub CLI (`gh`) to download the **Build Windows EXE** artifact for the checked-out commit. The demo also needs Git and Python on `PATH`.
 
@@ -79,7 +79,7 @@ Optional CLI flags:
 cpui-agent/
 ├── .github/workflows/
 │   ├── build-windows.yml   # Cloud build, package, upload & release Windows yi.exe
-│   └── ci.yml              # Format, Clippy, Linux/Windows tests & Xvfb smoke test
+│   └── ci.yml              # Tests, Clippy, Xvfb smoke test & manual UI previews
 ├── crates/
 │   ├── cpui-agent-app/          # Yi binary, CPUI desktop shell, app icons & UI tests
 │   ├── cpui-agent-orchestrator/ # Multi-session coordinator, scheduler & live adapter sync
@@ -131,6 +131,7 @@ Demonstrated end-to-end in the CPUI desktop application with `ScriptedAdapter` a
 - [x] Implement task lifecycle and worktree isolation.
 - [x] Prove the worker/reviewer MVP with a scripted adapter.
 - [x] Build the CPUI task workspace, session timeline, and diff review.
+- [x] Group conversations by agent, restore the selected chat, and open tools on demand.
 - [x] Build multi-agent Fleet Board, concurrency scheduler, DAG dependencies, human steering, and interrupted session recovery.
 - [x] Implement Pi-compatible subprocess JSONL adapter (`ProcessJsonlAdapter`) and multi-adapter registry.
 - [x] Add BYO-Agent Hub (auto-detect, install, probe, custom registration) with universal `CliAgentAdapter`.

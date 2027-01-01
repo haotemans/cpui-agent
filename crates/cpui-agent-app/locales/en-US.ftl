@@ -434,11 +434,15 @@ terminal-attach-repair = Use { $id } in feedback
 open-settings = Configure agents
 prompt-empty = Write a task description first.
 
+chat-activity = View activity
+chat-checks = Activity · { $count } checks
+
 ## Built-in demo conversation
 
 demo-inspecting = Inspecting pricing.py and test_pricing.py for “{ $title }”.
 demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total. Ready to check.
 demo-repairing = Updating split_total to reject non-positive values of parts.
+demo-repaired-complete = Updated split_total to raise ValueError when parts is zero or negative.
 demo-repaired = Updated split_total to raise ValueError when parts <= 0. Running checks again.
 demo-reviewing = Reviewing the changes in { $files } file(s) and the check results.
 demo-check-failed = { $error }. When parts <= 0, split_total should raise ValueError("parts must be positive").

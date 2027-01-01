@@ -488,74 +488,17 @@ fn conversation(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                             &task.prompt
                         },
                     );
-                    let mut last_speaker = None;
+                    let mut start = 0;
                     for (index, entry) in task.timeline.iter().enumerate() {
-                        ui.key(entry.id, |ui| match entry.kind {
-                            TimelineKind::WorkerMessage
-                            | TimelineKind::ReviewerMessage
-                            | TimelineKind::ReviewVerdict => {
-                                if entry.kind == TimelineKind::ReviewerMessage
-                                    && let Some(next) = task.timeline.get(index + 1)
-                                    && next.kind == TimelineKind::ReviewVerdict
-                                    && (next.detail == entry.detail
-                                        || next
-                                            .detail
-                                            .strip_prefix(entry.detail.as_str())
-                                            .is_some_and(|s| s.starts_with("\nNext step: ")))
-                                {
-                                    return;
-                                }
-                                if entry.kind == TimelineKind::ReviewVerdict
-                                    && entry.title.starts_with(
-                                        "Reviewer requested targeted repair — retrying",
-                                    )
-                                {
-                                    ui.row().w_fill().items_center().gap(7).children(|ui| {
-                                        ui.icon(IconName::RotateCcw)
-                                            .size(14)
-                                            .text_color(t.muted_foreground);
-                                        ui.text(t!("chat-retry", attempt = entry.attempt + 1))
-                                            .text_sm()
-                                            .muted()
-                                            .w_fill();
-                                    });
-                                    last_speaker = None;
-                                    return;
-                                }
-                                let speaker =
-                                    (entry.kind == TimelineKind::WorkerMessage, entry.attempt);
-                                agent_turn(app, ui, task, entry, last_speaker != Some(speaker));
-                                last_speaker = Some(speaker);
-                            }
-                            TimelineKind::CheckRun if entry.passed.is_some() => {
-                                last_speaker = None;
-                                let passed = entry.passed == Some(true);
-                                ui.row().w_fill().items_center().gap(7).children(|ui| {
-                                    ui.icon(if passed {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Alert
-                                    })
-                                    .size(14)
-                                    .text_color(if passed { t.success } else { t.danger });
-                                    ui.text(i18n::timeline_title(task, entry))
-                                        .text_sm()
-                                        .muted()
-                                        .w_fill();
-                                });
-                            }
-                            TimelineKind::Approval
-                                if entry.title == "Human requested targeted repair" =>
-                            {
-                                last_speaker = None;
-                                user_turn(ui, &entry.detail);
-                            }
-                            TimelineKind::Error => {
-                                ui.alert(i18n::timeline_detail(task, entry)).danger();
-                            }
-                            _ => {}
-                        });
+                        if entry.kind == TimelineKind::Approval
+                            && entry.title == "Human requested targeted repair"
+                        {
+                            render_reply(app, ui, task, &task.timeline[start..index]);
+                            ui.key(("user", entry.id), |ui| user_turn(ui, &entry.detail));
+                            start = index + 1;
+                        }
                     }
+                    render_reply(app, ui, task, &task.timeline[start..]);
                     if task.status.is_running() {
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
                             ui.spinner().size(14);
@@ -571,6 +514,140 @@ fn conversation(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     }
                 });
         });
+}
+
+// Each explicit follow-up gets a separate reply. Only fold completed activity,
+// keeping failures and messages from external agents in the conversation.
+fn render_reply(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord, log: &[TimelineEntry]) {
+    let Some(first) = log.first() else { return };
+    ui.key(("reply", first.id), |ui| {
+        let entries: Vec<_> = log
+            .iter()
+            .enumerate()
+            .filter(|(index, entry)| {
+                entry.kind != TimelineKind::ReviewerMessage
+                    || !log.get(index + 1).is_some_and(|next| {
+                        next.kind == TimelineKind::ReviewVerdict
+                            && (next.detail == entry.detail
+                                || next
+                                    .detail
+                                    .strip_prefix(entry.detail.as_str())
+                                    .is_some_and(|s| s.starts_with("\nNext step: ")))
+                    })
+            })
+            .map(|(_, e)| e)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    TimelineKind::WorkerMessage
+                        | TimelineKind::ReviewerMessage
+                        | TimelineKind::ReviewVerdict
+                        | TimelineKind::Error
+                ) || (e.kind == TimelineKind::CheckRun && e.passed.is_some())
+            })
+            .collect();
+        let approved = entries
+            .last()
+            .is_some_and(|e| e.kind == TimelineKind::ReviewVerdict && e.passed == Some(true));
+        if !approved || entries.iter().any(|e| e.kind == TimelineKind::Error) {
+            render_entries(app, ui, task, &entries);
+            return;
+        }
+        let scripted = |id: &str| matches!(id, "scripted-mvp" | "scripted-fast");
+        let last_worker = entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == TimelineKind::WorkerMessage)
+            .map(|e| e.id);
+        let (steps, messages): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|entry| match entry.kind {
+                TimelineKind::WorkerMessage => {
+                    scripted(&task.worker_adapter_id) && Some(entry.id) != last_worker
+                }
+                TimelineKind::ReviewerMessage => scripted(&task.reviewer_adapter_id),
+                TimelineKind::ReviewVerdict => entry.passed != Some(true),
+                TimelineKind::CheckRun => true,
+                _ => false,
+            });
+        if !steps.is_empty() {
+            let checks = steps
+                .iter()
+                .filter(|e| e.kind == TimelineKind::CheckRun)
+                .count();
+            let label = if checks == 0 {
+                t!("chat-activity")
+            } else {
+                t!("chat-checks", count = checks)
+            };
+            ui.collapsible(label).children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .gap(12)
+                    .py(8)
+                    .children(|ui| render_entries(app, ui, task, &steps));
+            });
+        }
+        render_entries(app, ui, task, &messages);
+    });
+}
+
+fn render_entries(
+    app: &CpuiAgentApp,
+    ui: &mut Ui<'_>,
+    task: &TaskRecord,
+    entries: &[&TimelineEntry],
+) {
+    let t = ui.theme();
+    let mut last_speaker = None;
+    for &entry in entries {
+        ui.key(entry.id, |ui| match entry.kind {
+            TimelineKind::WorkerMessage
+            | TimelineKind::ReviewerMessage
+            | TimelineKind::ReviewVerdict => {
+                if entry.kind == TimelineKind::ReviewVerdict
+                    && entry
+                        .title
+                        .starts_with("Reviewer requested targeted repair — retrying")
+                {
+                    ui.row().w_fill().items_center().gap(7).children(|ui| {
+                        ui.icon(IconName::RotateCcw)
+                            .size(14)
+                            .text_color(t.muted_foreground);
+                        ui.text(t!("chat-retry", attempt = entry.attempt + 1))
+                            .text_sm()
+                            .muted()
+                            .w_fill();
+                    });
+                    last_speaker = None;
+                    return;
+                }
+                let speaker = (entry.kind == TimelineKind::WorkerMessage, entry.attempt);
+                agent_turn(app, ui, task, entry, last_speaker != Some(speaker));
+                last_speaker = Some(speaker);
+            }
+            TimelineKind::CheckRun if entry.passed.is_some() => {
+                last_speaker = None;
+                let passed = entry.passed == Some(true);
+                ui.row().w_fill().items_center().gap(7).children(|ui| {
+                    ui.icon(if passed {
+                        IconName::Check
+                    } else {
+                        IconName::Alert
+                    })
+                    .size(14)
+                    .text_color(if passed { t.success } else { t.danger });
+                    ui.text(i18n::timeline_title(task, entry))
+                        .text_sm()
+                        .muted()
+                        .w_fill();
+                });
+            }
+            TimelineKind::Error => {
+                ui.alert(i18n::timeline_detail(task, entry)).danger();
+            }
+            _ => {}
+        });
+    }
 }
 
 fn agent_turn(

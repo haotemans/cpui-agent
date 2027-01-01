@@ -525,13 +525,12 @@ impl CpuiAgentApp {
             reviewer: self.selected_reviewer_adapter.clone(),
         };
         // Keep the very first message when a repository is picked after typing.
-        let mut draft =
-            if old.0.is_none() && old.1 == next.1 && !self.composer_drafts.contains_key(&next) {
-                previous
-            } else {
-                self.composer_drafts.insert(old, previous);
-                self.composer_drafts.remove(&next).unwrap_or_default()
-            };
+        self.composer_drafts.insert(old, previous);
+        let mut draft = self
+            .composer_drafts
+            .remove(&next)
+            .or_else(|| self.composer_drafts.remove(&(None, next.1.clone())))
+            .unwrap_or_default();
         if draft.check_command.is_empty() {
             draft.check_command = project
                 .map(|p| p.default_check_command.clone())
@@ -607,6 +606,10 @@ impl CpuiAgentApp {
 
     pub fn new_thread(&mut self) {
         self.focus_thread(None);
+        self.session_search.clear();
+        self.show_session_search = false;
+        self.session_filter = SessionFilter::All;
+        self.show_session_filter = false;
         self.collapsed_agents.remove(&self.selected_worker_adapter);
         self.show_task_options = false;
         self.inline_error = None;
@@ -1158,7 +1161,6 @@ impl CpuiAgentApp {
         self.task_prompt_input = t!("demo-prompt").to_string();
         self.check_command_input = demo.default_check_command;
         self.inline_error = None;
-        self.sync_meta();
         self.pending_toasts.push(PendingToast {
             message: t!("demo-created", path = &project.path).to_string(),
             is_error: false,
@@ -1236,7 +1238,6 @@ impl CpuiAgentApp {
                 self.activate_project(&project);
                 self.show_project_form = false;
                 self.new_thread();
-                self.sync_meta();
                 self.pending_toasts.push(PendingToast {
                     message: t!(
                         "repo-opened",

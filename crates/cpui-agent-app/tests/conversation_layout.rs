@@ -2,6 +2,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use cpui::{BaseColor, Theme};
 use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
 use cpui_agent_orchestrator::TaskStatus;
 use cpui_test::{Harness, Role, Setup};
@@ -12,7 +13,14 @@ fn desktop(dir: &Path) -> Harness<CpuiAgentApp> {
         auto_run_demo: false,
         step_delay: Duration::ZERO,
     });
-    Harness::with(Setup::new().size(1280, 820), app)
+    let mut ui = Harness::with(Setup::new().size(1280, 820), app);
+    let mut light = Theme::light().with_base_color(BaseColor::Slate);
+    let mut dark = Theme::dark().with_base_color(BaseColor::Slate);
+    light.motion = 0.0;
+    dark.motion = 0.0;
+    ui.ctx.set_themes(light, dark);
+    ui.frame();
+    ui
 }
 
 fn preview(ui: &mut Harness<CpuiAgentApp>, name: &str) {
@@ -136,6 +144,16 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     }
     ui.frame();
     preview(&mut ui, "yi-chats");
+    let activity = "执行过程 · 2 次检查";
+    let prompt = ui.get(Role::Label, &original.prompt).rect();
+    let answer = ui.get(Role::Label, "审查通过").rect();
+    assert!(prompt.y >= 88.0 && prompt.y < answer.y && prompt.x > answer.x);
+    let failed = "第 1 次检查失败，退出码为 1";
+    assert!(ui.find(Role::Label, failed).is_none());
+    ui.click(Role::Button, activity);
+    assert!(ui.find(Role::Label, failed).is_some());
+    ui.click(Role::Button, activity);
+    assert!(ui.find(Role::Label, failed).is_none());
     let main = format!("打开 {}（{}）", original.title, original.id);
     let open_report = "打开 补充汇总报表测试（report）";
     let y = |name: &str| ui.get(Role::Button, name).center().1;
@@ -180,6 +198,7 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     ui.click(Role::Button, "外观");
     ui.click(Role::MenuItem, "深色");
     assert_eq!(ui.app.appearance, cpui::Appearance::Dark);
+    assert!(ui.ctx.theme().is_dark());
     preview(&mut ui, "yi-dark");
     ui.click(Role::Button, "与内置智能体新建会话");
     assert!(ui.app.selected_task_id.is_none());

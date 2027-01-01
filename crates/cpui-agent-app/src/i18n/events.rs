@@ -177,7 +177,15 @@ pub fn chat_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     } else if detail
         == "Repaired split_total in pricing.py to raise ValueError when parts <= 0. Re-running checks."
     {
-        t!("demo-repaired")
+        if task
+            .check_runs
+            .iter()
+            .any(|run| run.attempt == attempt && run.passed)
+        {
+            t!("demo-repaired-complete")
+        } else {
+            t!("demo-repaired")
+        }
     } else if let Some(files) = detail
         .strip_prefix(&format!("Reviewing attempt {attempt} diff ("))
         .and_then(|s| s.strip_suffix(" changed file(s)) and check evidence."))
