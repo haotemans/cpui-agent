@@ -7,6 +7,10 @@ use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
 use cpui_agent_orchestrator::TaskStatus;
 use cpui_test::{Harness, Role, Setup};
 
+#[path = "../../test-support/model.rs"]
+mod model;
+use model::Model;
+
 fn desktop(dir: &Path) -> Harness<CpuiAgentApp> {
     let app = CpuiAgentApp::new(AppLaunchConfig {
         data_dir: dir.to_owned(),
@@ -62,42 +66,144 @@ fn one_mark_with_hover_name_and_working_window_controls() {
 }
 
 #[test]
-fn agent_compose_keeps_separate_drafts_and_restores_selection() {
+fn native_chat_uses_the_configured_model_and_recovers_the_same_thread() {
     let temp = tempfile::tempdir().unwrap();
     let mut ui = desktop(temp.path());
-    ui.app.task_prompt_input = "第一个草稿".into();
-    ui.app.task_title_input = "未发送".into();
-    ui.app.check_command_input = "echo first".into();
-    ui.app.selected_reviewer_adapter = "native-agent".into();
+    let fixture =
+        cpui_agent_workspace::DemoRepoFixture::create_or_reset(&temp.path().join("pricing"))
+            .unwrap();
+    let service = Model::replies(&[
+        r#"{"action":"read","path":"pricing.py"}"#,
+        "金额分摊逻辑在 pricing.py 的 split_total 函数里。当前还没有校验份数。",
+        r#"{"action":"read","path":"pricing.py"}"#,
+        "可以在计算前检查份数是否大于零，并为零和负数各补一条测试。",
+        r#"{"action":"line","command":"git status --short"}"#,
+        r#"{"action":"done","message":"工作树干净，没有未提交的改动。"}"#,
+    ]);
+    ui.app.repo_path_input = fixture.repo_path.display().to_string();
+    ui.app.open_repo_from_input();
+    let until = Instant::now() + Duration::from_secs(15);
+    while ui.app.selected_project().is_none() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(15));
+        ui.frame();
+    }
+    ui.app.task_prompt_input = "帮我看看金额分摊的逻辑在哪里".into();
     ui.frame();
-    ui.click(Role::Button, "与快速演示新建会话");
-    assert_eq!(ui.app.selected_worker_adapter, "scripted-fast");
-    assert_eq!(ui.app.selected_reviewer_adapter, "scripted-mvp");
-    assert!(ui.app.task_prompt_input.is_empty());
-    assert!(ui.app.task_title_input.is_empty());
-    ui.app.task_prompt_input = "另一个草稿".into();
-    ui.app.check_command_input = "echo second".into();
-    ui.app.selected_reviewer_adapter = "scripted-fast".into();
-    ui.frame();
-    ui.click(Role::Button, "与脚本演示新建会话");
-    assert_eq!(ui.app.task_prompt_input, "第一个草稿");
-    assert_eq!(ui.app.task_title_input, "未发送");
-    assert_eq!(ui.app.check_command_input, "echo first");
-    assert_eq!(ui.app.selected_reviewer_adapter, "native-agent");
-    ui.click(Role::Button, "执行智能体");
-    ui.click(Role::MenuItem, "快速演示（直接通过）");
-    assert_eq!(ui.app.task_prompt_input, "另一个草稿");
-    assert_eq!(ui.app.check_command_input, "echo second");
-    assert_eq!(ui.app.selected_reviewer_adapter, "scripted-fast");
+    ui.click(Role::Button, "发送消息");
     assert!(ui.app.tasks.is_empty());
+    assert_eq!(ui.app.view_mode, cpui_agent_app::app::ViewMode::Models);
+    ui.app.models.draft = service.connection.clone();
+    ui.app.models.result = None;
+    ui.frame();
+    ui.advance(Duration::from_secs(8));
+    preview(&mut ui, "yi-models");
+    ui.click(Role::Button, "保存并使用");
+    assert_eq!(ui.app.task_prompt_input, "帮我看看金额分摊的逻辑在哪里");
+    ui.click(Role::Button, "发送消息");
+    for attempt in 1..=2 {
+        let until = Instant::now() + Duration::from_secs(15);
+        while !ui
+            .app
+            .selected_task()
+            .is_some_and(|t| t.status == TaskStatus::AwaitingReply && t.attempt == attempt)
+        {
+            assert!(
+                Instant::now() < until,
+                "{:?}",
+                ui.app.selected_task().map(|t| &t.status)
+            );
+            std::thread::sleep(Duration::from_millis(15));
+            ui.frame();
+        }
+        ui.advance(Duration::from_secs(2));
+        assert!(ui.find(Role::Button, "批准并合并").is_none());
+        assert!(ui.find(Role::Button, "发送追问").is_some());
+        if attempt == 1 {
+            ui.app.repair_instruction_input = "如果传入的份数是 0，应该怎么处理？".into();
+            ui.frame();
+            ui.click(Role::Button, "发送追问");
+        }
+    }
+    preview(&mut ui, "yi-native");
+    let requests = service.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[2]["body"]
+            .to_string()
+            .contains("当前还没有校验份数")
+    );
+    drop(requests);
+    let selected = ui.app.selected_task_id.clone();
     drop(ui);
-    let ui = desktop(temp.path());
-    assert_eq!(ui.app.selected_worker_adapter, "scripted-fast");
-    assert!(ui.app.selected_task_id.is_none());
+    let mut ui = desktop(temp.path());
+    assert_eq!(ui.app.selected_task_id, selected);
+    assert_eq!(
+        ui.app.selected_task().unwrap().status,
+        TaskStatus::AwaitingReply
+    );
+    assert_eq!(ui.app.models.current().unwrap().model, "yi-test");
+    assert_eq!(ui.app.tasks.len(), 1);
+    let worktree = ui
+        .app
+        .selected_task()
+        .unwrap()
+        .worktree
+        .as_ref()
+        .unwrap()
+        .worktree_path
+        .clone();
+    ui.app.repair_instruction_input = "/终端 检查当前工作树是否有未提交的改动".into();
+    ui.frame();
+    ui.click(Role::Button, "在新终端中交给易");
+    let until = Instant::now() + Duration::from_secs(25);
+    while !ui
+        .app
+        .dock
+        .group
+        .selected()
+        .is_some_and(|tab| tab.live.at_prompt())
+    {
+        assert!(Instant::now() < until, "Waiting for the restored shell");
+        std::thread::sleep(Duration::from_millis(20));
+        ui.frame();
+    }
+    assert_eq!(ui.app.dock.group.selected().unwrap().initial_dir, worktree);
+    assert_eq!(service.requests.lock().unwrap().len(), 4);
+    preview(&mut ui, "yi-native-handoff");
+    ui.click(Role::Button, "开始接力");
+    let until = Instant::now() + Duration::from_secs(25);
+    loop {
+        let term = &ui.app.dock.group.selected().unwrap().live;
+        if matches!(
+            term.control(),
+            cpui_agent_tools::terminal::Control::Finished(_)
+        ) {
+            break;
+        }
+        assert!(Instant::now() < until, "{:?}", term.control());
+        std::thread::sleep(Duration::from_millis(20));
+        ui.frame();
+    }
+    preview(&mut ui, "yi-native-terminal");
+    assert_eq!(ui.app.selected_task_id, selected);
+    let requests = service.requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[4]["body"].to_string().contains("检查当前工作树"));
+    assert!(
+        requests[5]["body"]
+            .to_string()
+            .contains("git status --short")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["body"]["model"] == "yi-test")
+    );
 }
 
 #[test]
-fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
+fn chats_are_nested_under_the_project_and_ordered_by_activity() {
     let temp = tempfile::tempdir().unwrap();
     let mut ui = desktop(temp.path());
     preview(&mut ui, "yi-start");
@@ -142,7 +248,7 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     let split = format!("打开 {}（{}）", summary.title, summary.id);
     let split_prompt = summary.prompt.clone();
 
-    // The same worker owns both threads. Their messages and drafts stay separate.
+    // The same project contains both threads. Their messages and drafts stay separate.
     ui.click(Role::Button, &receipt);
     ui.app.repair_instruction_input = "补充一组边界条件".into();
     ui.frame();
@@ -225,16 +331,14 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     assert!(ui.find(Role::Label, failed).is_none());
     let open_report = "打开 补充汇总报表测试（report）";
     let y = |name: &str| ui.get(Role::Button, name).center().1;
-    assert!(y("收起 脚本演示 的会话") < y(&main));
+    assert!(y("收起 mini-pricing 的会话") < y(&main));
     assert!(y(&main) < y("打开 检查折扣逻辑在多个订单合并计算时的表现（next）"));
     assert!(
         y("打开 检查折扣逻辑在多个订单合并计算时的表现（next）")
             < y("打开 修复小数金额的舍入误差（older）")
     );
-    assert!(y("打开 修复小数金额的舍入误差（older）") < y("收起 快速演示 的会话"));
-    assert!(
-        y("收起 快速演示 的会话") < y(open_report) && y(open_report) < y("收起 内置智能体 的会话")
-    );
+    assert!(y(&main) < y(open_report));
+    assert!(y(open_report) < y("打开 检查折扣逻辑在多个订单合并计算时的表现（next）"));
     assert!(ui.find(Role::Label, "task-001").is_none());
     assert_eq!(ui.all(Role::Image).len(), 1);
     ui.click(Role::Button, "按状态筛选");
@@ -244,14 +348,13 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     ui.click(Role::Button, "按状态筛选");
     ui.click(Role::MenuItem, "全部");
     assert!(ui.find(Role::Button, &main).is_some());
-    ui.click(Role::Button, "收起 快速演示 的会话");
+    ui.click(Role::Button, "收起 mini-pricing 的会话");
     assert!(ui.find(Role::Button, open_report).is_none());
     ui.click(Role::Button, "搜索会话");
     ui.type_text("汇总");
     assert!(ui.find(Role::Button, open_report).is_some());
     assert!(ui.find(Role::Button, &main).is_none());
     ui.click(Role::Button, open_report);
-    assert_eq!(ui.app.selected_worker_adapter, "scripted-fast");
     assert_eq!(ui.app.selected_task_id.as_deref(), Some("report"));
     assert!(
         ui.find(Role::Label, "补充汇总报表测试，请给出方案。")
@@ -259,7 +362,6 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     );
     ui.click(Role::Button, "搜索会话");
     ui.click(Role::Button, &main);
-    assert_eq!(ui.app.selected_worker_adapter, "scripted-mvp");
     assert!(ui.find(Role::Button, "批准并合并").is_some());
     ui.click(Role::Button, "2 个文件有变更");
     assert!(ui.find(Role::Tab, "差异").is_some());
@@ -275,16 +377,26 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     assert_eq!(ui.app.appearance, cpui::Appearance::Dark);
     assert!(ui.ctx.theme().is_dark());
     preview(&mut ui, "yi-dark");
-    ui.click(Role::Button, "与内置智能体新建会话");
+    ui.click(Role::Button, "在 mini-pricing 新建会话");
     assert!(ui.app.selected_task_id.is_none());
-    assert_eq!(ui.app.selected_worker_adapter, "native-agent");
     preview(&mut ui, "yi-compose");
 
-    // Disabling a worker keeps its chats readable without rerouting the follow-up.
-    ui.app.adapter_infos.retain(|a| a.id != "scripted-fast");
+    // An unknown historical agent stays read-only even if its configuration was enabled.
+    ui.app
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == ids[1])
+        .unwrap()
+        .worker_adapter_id = "retired".into();
     ui.frame();
     ui.click(Role::Button, &receipt);
     assert!(ui.find(Role::Label, &receipt_prompt).is_some());
-    assert!(ui.find(Role::Button, "与快速演示新建会话").is_none());
+    assert!(
+        ui.find(
+            Role::Label,
+            "这段历史对话仅供查看。可以在同一项目里与易新聊。"
+        )
+        .is_some()
+    );
     assert!(ui.find(Role::Button, "发送追问").is_none());
 }

@@ -10,6 +10,11 @@ pub fn timeline_title(task: &TaskRecord, entry: &TimelineEntry) -> String {
     match title {
         "Task waiting on dependency" => t!("event-waiting"),
         "Task queued" => t!("event-queued"),
+        "Human requested targeted repair"
+            if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID =>
+        {
+            t!("event-followup")
+        }
         "Human requested targeted repair" => t!("event-repair"),
         "Resuming interrupted session" => t!("event-resuming"),
         "Approval granted" => t!("event-approved"),
@@ -63,6 +68,9 @@ pub fn timeline_title(task: &TaskRecord, entry: &TimelineEntry) -> String {
                 return title.to_owned();
             };
             let role = match role {
+                "Worker" if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID => {
+                    t!("app-title")
+                }
                 "Worker" => t!("worker"),
                 "Reviewer" => t!("reviewer"),
                 _ => return title.to_owned(),
@@ -106,6 +114,9 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
         return detail.to_owned();
     }
     match entry.title.as_str() {
+        "Task queued" if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID => {
+            return task.repo_path.display().to_string();
+        }
         "Task queued" | "Task waiting on dependency" => {
             let mut summary = t!(
                 "detail-queued",
@@ -152,7 +163,7 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
 }
 
 // The demo adapters emit fixed English narration. Localize only their known lines here.
-// Full timeline entries, external agents' output, and the user's own text are left intact.
+// Full timeline entries, model output, and the user's own text are left intact.
 pub fn chat_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     let adapter = match entry.kind {
         TimelineKind::WorkerMessage => &task.worker_adapter_id,
@@ -276,17 +287,24 @@ fn error_detail(error: &str) -> String {
     if error == "main repository has uncommitted changes; commit or stash them before merging" {
         t!("detail-dirty").to_string()
     } else {
-        error.to_owned()
+        super::model_error(
+            error
+                .strip_prefix("adapter execution failed: ")
+                .unwrap_or(error),
+        )
     }
 }
 
 pub fn notification(message: &str) -> String {
+    if let Some(error) = message.strip_prefix("Workspace save failed: ") {
+        return t!("workspace-save-error", error = error).to_string();
+    }
     if let Some(task) = message.strip_prefix("Task ") {
         if let Some(id) = task.strip_suffix(" is ready for approval") {
             return t!("toast-approval", id = id).to_string();
         }
         if let Some((id, error)) = task.split_once(" failed: ") {
-            return t!("toast-failed", id = id, error = error).to_string();
+            return t!("toast-failed", id = id, error = error_detail(error)).to_string();
         }
     }
     if let Some(id) = message.strip_prefix("Cancelled ") {

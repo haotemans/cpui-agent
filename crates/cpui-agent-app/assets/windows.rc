@@ -12,7 +12,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "易 (Yi) - Multi-agent coding workspace\0"
+            VALUE "FileDescription", "易 (Yi) - Coding assistant and shared terminal\0"
             VALUE "FileVersion", "@VERSION@\0"
             VALUE "InternalName", "yi\0"
             VALUE "OriginalFilename", "yi.exe\0"

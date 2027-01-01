@@ -1,3 +1,6 @@
+#[path = "../../test-support/model.rs"]
+mod model;
+use model::Model;
 use std::fs;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -54,27 +57,12 @@ fn wait_until(
     }
 }
 
-fn scroll_and_click(harness: &mut Harness<CpuiAgentApp>, role: Role, name: &str) {
-    for _ in 0..12 {
-        let el = harness.get(role, name);
-        let y = el.center().1;
-        if y > 760.0 {
-            harness.scroll_at((700.0, 500.0), 0.0, (y - 500.0).clamp(120.0, 600.0));
-        } else if y < 100.0 {
-            harness.scroll_at((700.0, 500.0), 0.0, (y - 300.0).clamp(-600.0, -120.0));
-        } else {
-            break;
-        }
-    }
-    harness.click(role, name);
-}
-
 #[test]
 fn ui_full_mvp_demo_flow_approve_and_merge() {
     let tmp = tempdir().unwrap();
     let mut harness = make_harness(tmp.path().to_path_buf());
 
-    harness.click(Role::Button, "Run Demo MVP");
+    harness.click(Role::Button, "Try offline demo");
 
     wait_until(
         &mut harness,
@@ -186,7 +174,7 @@ fn ui_mvp_demo_flow_reject_and_discard() {
     let tmp = tempdir().unwrap();
     let mut harness = make_harness(tmp.path().to_path_buf());
 
-    harness.click(Role::Button, "Run Demo MVP");
+    harness.click(Role::Button, "Try offline demo");
     wait_until(
         &mut harness,
         Duration::from_secs(12),
@@ -308,6 +296,13 @@ fn ui_open_project_and_send_with_keyboard() {
         |h| h.app.selected_project().is_some(),
     );
     assert_eq!(ui.app.selected_project().unwrap().name, "pricing");
+    let service = Model::replies(&[
+        r#"{"action":"create","path":"changes.md","content":"Example"}"#,
+        "Updated the file.",
+    ]);
+    ui.app.models.connections.push(service.connection.clone());
+    ui.app.choose_model(0);
+    ui.frame();
     ui.click(Role::MultilineTextInput, "Prompt");
     ui.type_text("Apply a discount cap");
     ui.key(cpui::Key::Enter);
@@ -332,6 +327,11 @@ fn ui_open_project_and_send_with_keyboard() {
         },
     );
     let task = ui.app.selected_task().unwrap();
+    assert_eq!(task.worker_adapter_id, "native-agent");
+    assert!(task.check_runs.is_empty());
+    assert_eq!(task.diff.files.len(), 1);
+    assert_eq!(task.diff.files[0].path, "changes.md");
+    assert_eq!(service.requests.lock().unwrap().len(), 2);
     assert_eq!(task.title, "Apply a discount cap");
     assert_eq!(task.prompt, "Apply a discount cap\nAdd tests");
     assert_eq!(ui.app.tasks.len(), 1);
@@ -344,7 +344,9 @@ fn ui_navigation_uses_named_icons_and_hover_labels_without_duplicate_branding() 
     let mut ui = make_harness(tmp.path().to_path_buf());
     for (width, height) in [(1280, 820), (860, 580)] {
         ui.resize(width, height);
-        for mode in ["Fleet Board", "Agents", "AI Browser", "Chat"] {
+        assert!(ui.find(Role::RadioButton, "Fleet Board").is_none());
+        assert!(ui.find(Role::RadioButton, "Agents").is_none());
+        for mode in ["Model settings", "AI Browser", "Chat"] {
             let icon = ui.get(Role::RadioButton, mode).rect();
             assert!(icon.w >= 24.0 && (icon.w - icon.h).abs() < 1.0);
             assert!(ui.all(Role::Tooltip).is_empty());
@@ -355,7 +357,7 @@ fn ui_navigation_uses_named_icons_and_hover_labels_without_duplicate_branding() 
             ui.click(Role::RadioButton, mode);
             ui.leave();
             ui.advance(Duration::from_millis(300));
-            let toggle = ui.get(Role::Button, "Toggle agents and chats").rect();
+            let toggle = ui.get(Role::Button, "Toggle projects and chats").rect();
             let chat = ui.get(Role::RadioButton, "Chat").rect();
             // The only space between these controls is the toolbar gap and segment inset.
             let gap = chat.x - (toggle.x + toggle.w);
@@ -456,104 +458,10 @@ fn ui_chat_composer_timeline_and_inspector_stay_in_sync() {
     );
     ui.resize(860, 580);
     assert!(ui.find(Role::Button, "New chat").is_none());
-    ui.click(Role::Button, "Toggle agents and chats");
+    ui.click(Role::Button, "Toggle projects and chats");
     assert!(ui.find(Role::Button, "New chat").is_some());
     assert!(ui.find(Role::Tab, "Checks").is_none());
     assert!(ui.find(Role::Button, "Send follow-up").is_some());
-}
-
-#[test]
-fn ui_fleet_board_parallel_and_dependency_pipeline() {
-    let tmp = tempdir().unwrap();
-    let mut harness = make_harness(tmp.path().to_path_buf());
-
-    harness.click(Role::Button, "Launch Demo Fleet");
-
-    wait_until(
-        &mut harness,
-        Duration::from_secs(15),
-        "task-001 and task-002 awaiting approval while task-003 waits",
-        |h| {
-            let t1 = h.app.tasks.iter().find(|t| t.id == "task-001");
-            let t2 = h.app.tasks.iter().find(|t| t.id == "task-002");
-            let t3 = h.app.tasks.iter().find(|t| t.id == "task-003");
-            t1.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
-                && t2.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
-                && t3.is_some_and(|t| {
-                    matches!(
-                        t.status,
-                        TaskStatus::WaitingForDependency { ref dependency_id } if dependency_id == "task-001"
-                    )
-                })
-        },
-    );
-
-    // Approve upstream task-001 directly from the Fleet Board.
-    harness.click(Role::Button, "Approve task-001");
-    wait_until(
-        &mut harness,
-        Duration::from_secs(15),
-        "task-001 merged and dependent task-003 reaches awaiting approval",
-        |h| {
-            let t1 = h.app.tasks.iter().find(|t| t.id == "task-001");
-            let t3 = h.app.tasks.iter().find(|t| t.id == "task-003");
-            t1.is_some_and(|t| matches!(t.status, TaskStatus::Merged { .. }))
-                && t3.is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
-        },
-    );
-
-    // Approve task-002 and task-003.
-    harness.click(Role::Button, "Approve task-002");
-    wait_until(
-        &mut harness,
-        Duration::from_secs(10),
-        "task-002 merged",
-        |h| {
-            h.app
-                .tasks
-                .iter()
-                .find(|t| t.id == "task-002")
-                .is_some_and(|t| matches!(t.status, TaskStatus::Merged { .. }))
-        },
-    );
-    harness.click(Role::Button, "Approve task-003");
-    wait_until(
-        &mut harness,
-        Duration::from_secs(10),
-        "all three tasks merged",
-        |h| {
-            h.app
-                .tasks
-                .iter()
-                .all(|t| matches!(t.status, TaskStatus::Merged { .. }))
-        },
-    );
-
-    // Verify all 3 test suites pass together on the merged main repo.
-    let demo_repo = tmp.path().join("demo-repo");
-    let out = Command::new(cpui_agent_workspace::PYTHON_BIN)
-        .args([
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            ".",
-            "-p",
-            "test_*.py",
-            "-v",
-        ])
-        .current_dir(&demo_repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "merged demo fleet tests failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("test_apply_discount_respects_cap"));
-    assert!(stderr.contains("test_format_receipt_basic"));
-    assert!(stderr.contains("test_report_confirms_merged_cap_and_guard"));
 }
 
 #[test]
@@ -561,7 +469,7 @@ fn ui_human_request_repair_steering_and_diff_filter() {
     let tmp = tempdir().unwrap();
     let mut harness = make_harness(tmp.path().to_path_buf());
 
-    harness.click(Role::Button, "Run Demo MVP");
+    harness.click(Role::Button, "Try offline demo");
     wait_until(
         &mut harness,
         Duration::from_secs(12),
@@ -633,123 +541,80 @@ fn ui_human_request_repair_steering_and_diff_filter() {
 }
 
 #[test]
-fn ui_native_agent_prompt_calibration_and_byo_custom_agent_run() {
+fn model_credentials_are_session_only_and_never_follow_a_changed_service() {
     let tmp = tempdir().unwrap();
-    let mut harness = make_harness(tmp.path().to_path_buf());
-
-    harness.click(Role::RadioButton, "Agents");
-    harness.click(Role::Button, "Preview Adaptive Prompt");
-
-    let preview_labels: Vec<String> = harness
-        .all(Role::Label)
-        .into_iter()
-        .filter_map(|el| el.name().map(str::to_string))
-        .collect();
+    let mut ui = make_harness(tmp.path().to_path_buf());
+    let service = Model::replies(&["OK"]);
+    ui.app.task_prompt_input = "Private unsent draft".into();
+    ui.click(Role::Button, "Set up model");
+    ui.app.models.draft = service.connection.clone();
+    ui.app.models.session_key = "local-test-not-a-real-key".into();
+    ui.frame();
+    ui.click(Role::Button, "Test connection");
+    wait_until(&mut ui, Duration::from_secs(8), "test connection", |h| {
+        h.app.models.result == Some(Ok(()))
+    });
+    let requests = service.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
     assert!(
-        preview_labels
-            .iter()
-            .any(|l| l.contains("## Objective") && l.contains("## Observed Reality"))
+        !requests[0]["body"]
+            .to_string()
+            .contains("Private unsent draft")
     );
+    assert_eq!(
+        requests[0]["headers"]["authorization"],
+        "Bearer local-test-not-a-real-key"
+    );
+    drop(requests);
+    ui.click(Role::Button, "Save and use");
+    assert_eq!(ui.app.task_prompt_input, "Private unsent draft");
+    assert!(ui.app.models.current().unwrap().ready().is_ok());
+    ui.click(Role::RadioButton, "Model settings");
+    ui.app.models.draft.endpoint = "https://other.invalid".into();
+    assert!(ui.app.models.candidate().is_err());
+    drop(ui);
+    let file = tmp.path().join("workspace.json");
     assert!(
-        !preview_labels
-            .iter()
-            .any(|l| l.to_lowercase().contains("you are "))
+        !fs::read_to_string(&file)
+            .unwrap()
+            .contains("local-test-not-a-real-key")
     );
-
-    // Register a custom Python CLI worker and run it alongside Native Agent Lead Advisor.
-    let script = "import pathlib; pathlib.Path('custom_ui.txt').write_text('ok', encoding='utf-8'); print('custom cli done')";
-    harness.app.custom_agent_id = "custom-py".to_string();
-    harness.app.custom_agent_name = "Custom Py Agent".to_string();
-    harness.app.custom_agent_program = cpui_agent_workspace::PYTHON_BIN.to_string();
-    harness.app.custom_agent_args = format!("-c \"{script}\"");
-    harness.app.custom_agent_stdin = true;
-    harness.frame();
-
-    scroll_and_click(&mut harness, Role::Button, "Add Agent");
-    assert!(
-        harness
-            .app
-            .adapter_infos
-            .iter()
-            .any(|a| a.id == "custom-py" && a.display_name == "Custom Py Agent")
-    );
-
-    scroll_and_click(&mut harness, Role::Button, "Test custom-py");
-    wait_until(
-        &mut harness,
-        Duration::from_secs(10),
-        "custom-py probe completed",
-        |h| {
-            h.app
-                .agent_probes
-                .get("custom-py")
-                .is_some_and(|p| p.installed)
-        },
-    );
-
-    // Launch a real task using custom-py Worker + native-agent Lead Advisor Reviewer.
-    harness.app.init_demo_repo().unwrap();
-    harness.app.selected_worker_adapter = "custom-py".to_string();
-    harness.app.selected_reviewer_adapter = "native-agent".to_string();
-    let tid = harness.app.start_task_from_composer().unwrap();
-    wait_until(
-        &mut harness,
-        Duration::from_secs(15),
-        "custom-py + native-agent task awaiting approval",
-        |h| {
-            h.app
-                .tasks
-                .iter()
-                .find(|t| t.id == tid)
-                .is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
-        },
-    );
-    let task = harness.app.tasks.iter().find(|t| t.id == tid).unwrap();
-    assert!(
-        task.review_summary
-            .as_deref()
-            .is_some_and(|s| s.contains("Lead Advisor approved"))
-    );
+    let saved = JsonFileStore::new(file).load().unwrap();
+    let restored = cpui_agent_app::models::Models::load(&saved.native_agent);
+    assert_eq!(restored.connections.len(), 1);
+    assert!(restored.current().unwrap().ready().is_err());
 }
 
 #[test]
-fn ui_byo_agent_hub_install_command_streams_log() {
+fn switching_models_keeps_drafts_and_removing_the_active_model_requires_an_explicit_choice() {
     let tmp = tempdir().unwrap();
-    let mut harness = make_harness(tmp.path().to_path_buf());
-
-    harness.click(Role::RadioButton, "Agents");
-    harness.app.custom_agent_id = "inst-demo".to_string();
-    harness.app.custom_agent_name = "Install Demo".to_string();
-    harness.app.custom_agent_program = cpui_agent_workspace::PYTHON_BIN.to_string();
-    harness.app.custom_agent_args = "-c \"print('hi')\"".to_string();
-    harness.app.custom_agent_install_cmd = format!(
-        "{} -c \"print('installed ok')\"",
-        cpui_agent_workspace::PYTHON_BIN
+    let mut ui = make_harness(tmp.path().to_path_buf());
+    let service = Model::replies(&[]);
+    ui.app.models.connections.push(service.connection.clone());
+    ui.app.choose_model(0);
+    ui.app.task_prompt_input = "Keep this text".into();
+    ui.frame();
+    ui.click(Role::RadioButton, "Model settings");
+    ui.click(Role::Button, "Add model");
+    ui.app.models.draft = service.connection.clone();
+    ui.app.models.draft.model = "second".into();
+    ui.frame();
+    ui.click(Role::Button, "Save and use");
+    assert_eq!(ui.app.models.active, Some(1));
+    ui.click(Role::Button, "Switch model");
+    let name = format!(
+        "yi-test  ·  {}",
+        service.connection.endpoint.trim_start_matches("http://")
     );
-    harness.frame();
-
-    scroll_and_click(&mut harness, Role::Button, "Add Agent");
-    scroll_and_click(&mut harness, Role::Button, "Install inst-demo");
-
-    wait_until(
-        &mut harness,
-        Duration::from_secs(10),
-        "install command finishes and logs output",
-        |h| {
-            h.app.installing_agent_id.is_none()
-                && h.app
-                    .agent_install_logs
-                    .get("inst-demo")
-                    .is_some_and(|lines| lines.iter().any(|l| l.contains("installed ok")))
-        },
-    );
-
-    let labels: Vec<String> = harness
-        .all(Role::Label)
-        .into_iter()
-        .filter_map(|el| el.name().map(str::to_string))
-        .collect();
-    assert!(labels.iter().any(|l| l.contains("installed ok")));
+    ui.click(Role::MenuItem, &name);
+    assert_eq!(ui.app.models.active, Some(0));
+    assert_eq!(ui.app.task_prompt_input, "Keep this text");
+    ui.click(Role::RadioButton, "Model settings");
+    ui.click(Role::Button, "Remove");
+    ui.click(Role::Button, "Confirm removal");
+    assert!(ui.app.models.current().is_none());
+    assert_eq!(ui.app.models.connections.len(), 1);
+    assert!(service.requests.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -30,6 +30,7 @@ pub enum TaskStatus {
     ReviewerRunning { attempt: u32 },
     Paused { resume_stage: String },
     AwaitingApproval,
+    AwaitingReply,
     Merging,
     Merged { merge_commit: String },
     Rejected,
@@ -49,6 +50,7 @@ impl TaskStatus {
             TaskStatus::ReviewerRunning { .. } => "Reviewer Running",
             TaskStatus::Paused { .. } => "Paused",
             TaskStatus::AwaitingApproval => "Awaiting Approval",
+            TaskStatus::AwaitingReply => "Awaiting Reply",
             TaskStatus::Merging => "Merging",
             TaskStatus::Merged { .. } => "Merged",
             TaskStatus::Rejected => "Rejected",
@@ -103,6 +105,7 @@ impl TaskStatus {
             }
             TaskStatus::Paused { resume_stage } => ("paused", Some(resume_stage.clone())),
             TaskStatus::AwaitingApproval => ("awaiting_approval", None),
+            TaskStatus::AwaitingReply => ("awaiting_reply", None),
             TaskStatus::Merging => ("merging", None),
             TaskStatus::Merged { merge_commit } => ("merged", Some(merge_commit.clone())),
             TaskStatus::Rejected => ("rejected", None),
@@ -134,6 +137,7 @@ impl TaskStatus {
                 resume_stage: detail.unwrap_or("worker").to_string(),
             },
             "awaiting_approval" => TaskStatus::AwaitingApproval,
+            "awaiting_reply" => TaskStatus::AwaitingReply,
             "merging" => TaskStatus::Merging,
             "merged" => TaskStatus::Merged {
                 merge_commit: detail.unwrap_or_default().to_string(),
@@ -494,6 +498,7 @@ impl FleetSummary {
                 TaskStatus::AwaitingApproval => s.awaiting_approval += 1,
                 TaskStatus::Merged { .. } => s.merged += 1,
                 TaskStatus::Rejected
+                | TaskStatus::AwaitingReply
                 | TaskStatus::Cancelled
                 | TaskStatus::Failed { .. }
                 | TaskStatus::Interrupted { .. } => s.finished_other += 1,

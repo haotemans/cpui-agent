@@ -8,8 +8,11 @@ use cpui_agent_orchestrator::{
     NewTaskRequest, Orchestrator, OrchestratorConfig, RetryPolicy, TaskStatus,
 };
 use cpui_agent_persistence::JsonFileStore;
-use cpui_agent_runtime::AdapterRegistry;
+#[path = "../../test-support/model.rs"]
+mod model;
+use cpui_agent_runtime::{AdapterRegistry, NATIVE_AGENT_ID, NativeAgentConfig};
 use cpui_agent_workspace::{DemoRepoFixture, GitWorkspaceManager, WorkspaceService};
+use model::Model;
 use tempfile::tempdir;
 
 fn make_orchestrator(
@@ -26,7 +29,7 @@ fn make_orchestrator(
         OrchestratorConfig {
             worktrees_root: wt_root,
             retry_policy: RetryPolicy::default(),
-            adapters: AdapterRegistry::default_mvp(step_delay),
+            adapters: AdapterRegistry::new(Default::default(), step_delay),
             max_concurrency,
             workspace: Arc::new(GitWorkspaceManager::new()),
             store: Some(Arc::new(JsonFileStore::new(store_path))),
@@ -77,7 +80,7 @@ fn mvp_worker_fail_repair_pass_and_merge() {
             title: demo.default_task_title.clone(),
             prompt: demo.default_task_prompt.clone(),
             check_command: demo.default_check_command.clone(),
-            worker_adapter_id: None,
+            worker_adapter_id: Some("scripted-mvp".into()),
             reviewer_adapter_id: None,
             depends_on: None,
         })
@@ -168,7 +171,7 @@ fn mvp_reject_discards_worktree_and_preserves_main() {
             title: demo.default_task_title,
             prompt: demo.default_task_prompt,
             check_command: demo.default_check_command,
-            worker_adapter_id: None,
+            worker_adapter_id: Some("scripted-mvp".into()),
             reviewer_adapter_id: None,
             depends_on: None,
         })
@@ -252,7 +255,7 @@ fn start_paused_task(tmp: &tempfile::TempDir) -> (Orchestrator, String) {
             title: demo.default_task_title,
             prompt: demo.default_task_prompt,
             check_command: demo.default_check_command,
-            worker_adapter_id: None,
+            worker_adapter_id: Some("scripted-mvp".into()),
             reviewer_adapter_id: None,
             depends_on: None,
         })
@@ -520,7 +523,7 @@ fn interrupted_task_can_be_resumed_after_reload() {
         OrchestratorConfig {
             worktrees_root: wt_root,
             retry_policy: RetryPolicy::default(),
-            adapters: AdapterRegistry::default_mvp(Duration::ZERO),
+            adapters: AdapterRegistry::new(Default::default(), Duration::ZERO),
             max_concurrency: 2,
             workspace: Arc::new(GitWorkspaceManager::new()),
             store: Some(store),
@@ -540,107 +543,212 @@ fn interrupted_task_can_be_resumed_after_reload() {
     assert!(resumed.attempt >= 2);
 }
 
-#[test]
-fn custom_cli_worker_with_native_lead_advisor_merges_cleanly() {
-    use cpui_agent_persistence::{PersistedAgentProfile, PersistedNativeAgentConfig};
-    use cpui_agent_runtime::{
-        AgentProfile, AgentProtocol, ModelCapabilityTier, NATIVE_AGENT_ID, NativeAgentConfig,
-        NativeStance,
-    };
+fn native_request(repo_path: std::path::PathBuf) -> NewTaskRequest {
+    NewTaskRequest {
+        project_id: "real".into(),
+        repo_path,
+        base_branch: "main".into(),
+        title: "Follow up".into(),
+        prompt: "First, inspect the project".into(),
+        check_command: String::new(),
+        worker_adapter_id: None,
+        reviewer_adapter_id: None,
+        depends_on: None,
+    }
+}
 
+#[test]
+fn yi_chat_remembers_the_previous_turn_repairs_a_failed_check_and_waits_for_approval() {
     let tmp = tempdir().unwrap();
-    let demo = DemoRepoFixture::create_or_reset(&tmp.path().join("demo")).unwrap();
+    let fixture = DemoRepoFixture::create_or_reset(&tmp.path().join("real")).unwrap();
     let (orch, _rx) = make_orchestrator(
-        tmp.path().join("worktrees"),
+        tmp.path().join("wt"),
         tmp.path().join("workspace.json"),
         Duration::ZERO,
-        2,
+        1,
     );
-
-    let py_script = r"
-import pathlib
-pathlib.Path('custom_note.txt').write_text('byo-cli-ok', encoding='utf-8')
-print('Custom CLI worker wrote custom_note.txt')
-";
-    let profile = AgentProfile {
-        id: "custom-byo".to_string(),
-        display_name: "Custom BYO Worker".to_string(),
-        description: "Test custom CLI".to_string(),
-        program: cpui_agent_workspace::PYTHON_BIN.to_string(),
-        args_template: vec!["-c".to_string(), py_script.to_string()],
-        protocol: AgentProtocol::CliPrompt,
-        prompt_via_stdin: true,
-        install_command: String::new(),
-        homepage: String::new(),
-        capability_tier: ModelCapabilityTier::Frontier,
-        model_hint: "astra".to_string(),
-        enabled: true,
-        builtin_catalog: false,
+    let mock = Model::replies(&[
+        r#"{"action":"list","path":"."}"#,
+        r#"{"action":"done","message":"The repository contains pricing.py."}"#,
+        r#"{"action":"create","path":"result.txt","content":"draft"}"#,
+        r#"{"action":"done","message":"Draft ready."}"#,
+        r#"{"action":"read","path":"result.txt"}"#,
+        r#"{"action":"replace","path":"result.txt","old":"draft","new":"ready"}"#,
+        r#"{"action":"done","message":"Corrected."}"#,
+    ]);
+    let config = NativeAgentConfig {
+        connection: mock.connection.clone(),
+        custom_notes: "Answer concisely".into(),
     };
-    let persisted = PersistedAgentProfile {
-        id: profile.id.clone(),
-        display_name: profile.display_name.clone(),
-        description: profile.description.clone(),
-        program: profile.program.clone(),
-        args_template: profile.args_template.clone(),
-        protocol: profile.protocol.as_str().to_string(),
-        prompt_via_stdin: profile.prompt_via_stdin,
-        install_command: String::new(),
-        homepage: String::new(),
-        capability_tier: profile.capability_tier.as_str().to_string(),
-        model_hint: profile.model_hint.clone(),
-        enabled: true,
-        builtin_catalog: false,
-    };
-    orch.sync_agent_profiles(&[profile], vec![persisted]);
-    orch.sync_native_agent(
-        &NativeAgentConfig {
-            stance: NativeStance::LeadAdvisor,
-            capability_tier: ModelCapabilityTier::Frontier,
-            model_hint: "astra".to_string(),
-            custom_notes: String::new(),
-        },
-        PersistedNativeAgentConfig::default(),
+    orch.sync_native_agent(&config, Default::default());
+    let mut request = native_request(fixture.repo_path.clone());
+    request.check_command = format!(
+        "{} -c \"assert open('result.txt').read() == 'ready'\"",
+        cpui_agent_workspace::PYTHON_BIN
     );
-
-    let id = orch
-        .start_task(NewTaskRequest {
-            project_id: "proj-demo".to_string(),
-            repo_path: demo.repo_path.clone(),
-            base_branch: "main".to_string(),
-            title: "Run BYO CLI with Native Advisor".to_string(),
-            prompt: "Add custom_note.txt".to_string(),
-            check_command: demo.default_check_command,
-            worker_adapter_id: Some("custom-byo".to_string()),
-            reviewer_adapter_id: Some(NATIVE_AGENT_ID.to_string()),
-            depends_on: None,
-        })
-        .unwrap();
-
-    let awaiting = wait_for_status(&orch, &id, Duration::from_secs(10), |s| {
-        matches!(s, TaskStatus::AwaitingApproval)
+    let id = orch.start_task(request).unwrap();
+    let chat = wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        *s == TaskStatus::AwaitingReply || matches!(s, TaskStatus::Failed { .. })
     });
-    assert_eq!(awaiting.worker_adapter_id, "custom-byo");
-    assert!(
-        awaiting.diff.unified_diff.contains("custom_note.txt"),
-        "expected custom_note.txt in diff; files={:?}; diff={}; timeline={:?}",
-        awaiting.diff.files,
-        awaiting.diff.unified_diff,
-        awaiting.timeline
+    assert_eq!(
+        chat.status,
+        TaskStatus::AwaitingReply,
+        "{:?}",
+        chat.timeline
     );
-    assert!(
-        awaiting
-            .review_summary
-            .as_deref()
-            .is_some_and(|s| s.contains("Lead Advisor approved") && s.contains("astra"))
+    assert_eq!(&chat.worker_adapter_id, NATIVE_AGENT_ID);
+    assert!(chat.check_runs.is_empty());
+    assert!(orch.approve_and_merge(&id).is_err());
+    orch.request_repair(&id, "Now create result.txt".into())
+        .unwrap();
+    let task = wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        matches!(s, TaskStatus::AwaitingApproval | TaskStatus::Failed { .. })
+    });
+    assert_eq!(
+        task.status,
+        TaskStatus::AwaitingApproval,
+        "{:?}",
+        task.timeline
     );
-
+    assert_eq!(task.worktree, chat.worktree);
+    assert!(task.review_summary.is_none());
+    assert!(
+        task.timeline
+            .iter()
+            .all(|entry| entry.kind != cpui_agent_orchestrator::TimelineKind::ReviewerMessage)
+    );
+    assert_eq!(
+        task.check_runs.iter().map(|c| c.passed).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    let wt = task.worktree.unwrap().worktree_path;
+    assert_eq!(fs::read_to_string(wt.join("result.txt")).unwrap(), "ready");
+    assert!(!fixture.repo_path.join("result.txt").exists());
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    let follow = requests[2]["body"]["messages"][1]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        follow.contains("The repository contains pricing.py.")
+            && follow.contains("Now create result.txt")
+    );
+    let retry = requests[4]["body"]["messages"][1]["content"]
+        .as_str()
+        .unwrap();
+    assert!(retry.contains("\"passed\":false"));
+    drop(requests);
     orch.approve_and_merge(&id).unwrap();
-    wait_for_status(&orch, &id, Duration::from_secs(10), |s| {
+    wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
         matches!(s, TaskStatus::Merged { .. })
     });
     assert_eq!(
-        std::fs::read_to_string(demo.repo_path.join("custom_note.txt")).unwrap(),
-        "byo-cli-ok"
+        fs::read_to_string(fixture.repo_path.join("result.txt")).unwrap(),
+        "ready"
     );
+}
+
+#[test]
+fn archived_agent_ids_are_rejected_before_any_worktree_or_model_activity() {
+    let tmp = tempdir().unwrap();
+    let (orch, _rx) = make_orchestrator(
+        tmp.path().join("wt"),
+        tmp.path().join("workspace.json"),
+        Duration::ZERO,
+        1,
+    );
+    for worker in [true, false] {
+        let mut request = native_request(tmp.path().to_path_buf());
+        if worker {
+            request.worker_adapter_id = Some("custom-old".into());
+        } else {
+            request.reviewer_adapter_id = Some("custom-old".into());
+        }
+        assert!(orch.start_task(request).is_err());
+    }
+    assert!(orch.list_tasks().is_empty());
+}
+
+#[test]
+fn changing_connection_never_reroutes_a_submitted_message() {
+    let tmp = tempdir().unwrap();
+    let fixture = DemoRepoFixture::create_or_reset(&tmp.path().join("real")).unwrap();
+    let (orch, _rx) = make_orchestrator(
+        tmp.path().join("wt"),
+        tmp.path().join("workspace.json"),
+        Duration::ZERO,
+        1,
+    );
+    let first = Model::replies(&["First answer"]);
+    let second = Model::replies(&["Second answer"]);
+    let choose = |service: &Model| {
+        orch.sync_native_agent(
+            &NativeAgentConfig {
+                connection: service.connection.clone(),
+                custom_notes: String::new(),
+            },
+            Default::default(),
+        )
+    };
+    choose(&first);
+    let id = orch.start_task(native_request(fixture.repo_path)).unwrap();
+    choose(&second);
+    wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        *s == TaskStatus::AwaitingReply
+    });
+    assert_eq!(first.requests.lock().unwrap().len(), 1);
+    assert!(second.requests.lock().unwrap().is_empty());
+    orch.request_repair(&id, "Continue on the newly selected model".into())
+        .unwrap();
+    choose(&first);
+    wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        *s == TaskStatus::AwaitingReply
+    });
+    assert_eq!(first.requests.lock().unwrap().len(), 1);
+    let requests = second.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["body"].to_string().contains("First answer"));
+}
+
+#[test]
+fn a_settled_reply_is_on_disk_before_the_desktop_is_notified() {
+    use cpui_agent_orchestrator::OrchestratorEvent;
+    use std::sync::Mutex;
+    let tmp = tempdir().unwrap();
+    let fixture = DemoRepoFixture::create_or_reset(&tmp.path().join("real")).unwrap();
+    let path = tmp.path().join("workspace.json");
+    let (orch, events) = make_orchestrator(tmp.path().join("wt"), path.clone(), Duration::ZERO, 1);
+    let model = Model::replies(&["Ready for a follow-up."]);
+    orch.sync_native_agent(
+        &NativeAgentConfig {
+            connection: model.connection.clone(),
+            custom_notes: String::new(),
+        },
+        Default::default(),
+    );
+    let events = Mutex::new(events);
+    let (tx, rx) = mpsc::channel();
+    // This runs synchronously in the publisher, so it cannot accidentally wait
+    // for a trailing write or pass because the CI runner is fast.
+    orch.set_wake_callback(Arc::new(move || {
+        for event in events.lock().unwrap().try_iter() {
+            if let OrchestratorEvent::TaskSnapshot(task) = event
+                && !task.status.is_active()
+            {
+                let saved = JsonFileStore::new(path.clone()).load().unwrap();
+                let on_disk = saved.tasks.iter().find(|row| row.id == task.id).unwrap();
+                tx.send((
+                    task.status.clone(),
+                    on_disk.status.clone(),
+                    on_disk.timeline.len() == task.timeline.len(),
+                ))
+                .unwrap();
+            }
+        }
+    }));
+    orch.start_task(native_request(fixture.repo_path)).unwrap();
+    let (status, persisted, same_history) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(status, TaskStatus::AwaitingReply);
+    assert_eq!(persisted, "awaiting_reply");
+    assert!(same_history);
 }

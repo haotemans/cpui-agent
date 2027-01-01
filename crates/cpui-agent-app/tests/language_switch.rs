@@ -45,7 +45,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.find(Role::Button, "添加项目").is_some());
     ui.click(Role::Button, "添加项目");
     assert!(ui.find(Role::Button, "打开仓库").is_some());
-    assert!(ui.find(Role::Button, "运行演示").is_some());
+    assert!(ui.find(Role::Button, "体验离线演示").is_some());
     assert!(ui.find(Role::Button, "新会话").is_some());
     assert!(ui.find(Role::Button, "发送消息").is_some());
     assert!(ui.find(Role::Tab, "差异").is_none());
@@ -58,16 +58,23 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         "请先输入本地 Git 仓库路径。"
     );
 
-    ui.hover(Role::RadioButton, "智能体");
+    ui.hover(Role::RadioButton, "模型设置");
     ui.advance(Duration::from_millis(300));
     assert_eq!(ui.all(Role::Tooltip).len(), 1);
     assert!(
         ui.all(Role::Label)
             .iter()
-            .any(|el| el.name() == Some("智能体"))
+            .any(|el| el.name() == Some("模型设置"))
     );
-    ui.click(Role::RadioButton, "智能体");
-    assert!(ui.find(Role::Button, "扫描已安装的智能体").is_some());
+    ui.click(Role::RadioButton, "模型设置");
+    assert!(ui.find(Role::Button, "测试连接").is_some());
+    ui.app.models.result = Some(Err("HTTP 401".into()));
+    ui.frame();
+    assert!(
+        ui.find(Role::Label, "HTTP 401 · 请检查密钥和模型访问权限。")
+            .is_some()
+    );
+    ui.app.models.result = None;
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
     ui.click(Role::RadioButton, "会话");
@@ -109,7 +116,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     let mut ui = open(tmp.path());
     assert_eq!(brand::title(), "Yi");
     assert!(ui.find(Role::Button, "Add project").is_some());
-    assert!(ui.find(Role::RadioButton, "Fleet Board").is_some());
+    assert!(ui.find(Role::RadioButton, "Model settings").is_some());
     ui.app.task_title_input = "用户草稿 project α".into();
     ui.app.task_prompt_input = "Keep {prompt} unchanged".into();
     ui.app.check_command_input = "echo ok".into();
@@ -117,7 +124,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.resize(860, 580);
     ui.click(Role::Button, "简体中文");
     assert_eq!(brand::title(), "易");
-    assert!(ui.find(Role::RadioButton, "任务看板").is_some());
+    assert!(ui.find(Role::RadioButton, "模型设置").is_some());
     assert_no_repeated_brand(&ui);
     assert_eq!(ui.app.task_title_input, "用户草稿 project α");
     assert_eq!(ui.app.task_prompt_input, "Keep {prompt} unchanged");
@@ -130,7 +137,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     drop(ui);
 
     let mut ui = open(tmp.path());
-    ui.click(Role::Button, "运行演示");
+    ui.click(Role::Button, "体验离线演示");
     let deadline = Instant::now() + Duration::from_secs(15);
     while ui.find(Role::Button, "批准并合并").is_none() {
         assert!(
@@ -188,8 +195,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     // Exercise only the UI snapshot. Leave the real task awaiting human approval.
     ui.app.tasks[0].status = TaskStatus::WorkerRunning { attempt: 2 };
     ui.frame();
-    assert_status(&ui, "Worker Running");
-    ui.click(Role::RadioButton, "Fleet Board");
+    assert_status(&ui, "Working");
+    ui.click(Role::RadioButton, "Model settings");
     assert_no_repeated_brand(&ui);
     ui.click(Role::RadioButton, "Chat");
     ui.app.tasks[0].status = TaskStatus::ReviewerRunning { attempt: 2 };

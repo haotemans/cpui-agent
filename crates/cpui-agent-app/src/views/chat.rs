@@ -1,8 +1,8 @@
 use cpui::{Align, FileDialog, Font, IconName, Key, Shortcut, Side, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineEntry, TimelineKind};
-use cpui_agent_runtime::NativeStance;
+use cpui_agent_runtime::NATIVE_AGENT_ID;
 
-use crate::app::{CpuiAgentApp, DetailTab, PendingToast, ViewMode, tinted};
+use crate::app::{CpuiAgentApp, DetailTab, PendingToast, tinted};
 use crate::i18n;
 use crate::terminal::terminal_goal;
 use crate::views::{
@@ -144,34 +144,7 @@ fn examples(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             {
                 let _ = app.run_demo_mvp();
             }
-            if ui
-                .button(t!("launch-fleet"))
-                .icon(IconName::Layers)
-                .ghost()
-                .small()
-                .clicked()
-            {
-                let _ = app.launch_demo_fleet();
-            }
         });
-}
-
-fn adapter_options(app: &CpuiAgentApp) -> Vec<(String, String)> {
-    app.adapter_infos
-        .iter()
-        .map(|a| {
-            let label = match a.id.as_str() {
-                "scripted-mvp" => t!("adapter-mvp").to_string(),
-                "scripted-fast" => t!("adapter-fast").to_string(),
-                "native-agent" => match app.native_agent_config.stance {
-                    NativeStance::LeadAdvisor => t!("adapter-advisor").to_string(),
-                    NativeStance::Deputy => t!("adapter-deputy").to_string(),
-                },
-                _ => a.display_name.clone(),
-            };
-            (a.id.clone(), label)
-        })
-        .collect()
 }
 
 // A multiline CPUI editor claims Enter, including modified Enter. Reserve the send
@@ -243,7 +216,11 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 let compact = ui.available_width() < 490.0;
                 project_picker(app, ui, compact);
                 ui.spacer();
-                agent_picker(app, ui, compact);
+                if app.selected_project().is_some_and(|p| p.is_demo) {
+                    ui.text(t!("chat-demo-agent")).muted().text_sm();
+                } else {
+                    model_picker(app, ui, compact);
+                }
                 let terminal = terminal_goal(&app.task_prompt_input).is_some();
                 let disabled = (app.selected_project().is_none() && !terminal)
                     || app.task_prompt_input.trim().is_empty();
@@ -349,15 +326,28 @@ fn choose_folder(ui: &mut Ui<'_>) {
     );
 }
 
-fn agent_picker(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, compact: bool) {
-    let name = agent_name(app, &app.selected_worker_adapter);
+fn model_picker(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, compact: bool) {
+    let Some(current) = app.models.current() else {
+        if ui
+            .button(t!("model-configure"))
+            .icon(IconName::Settings)
+            .small()
+            .ghost()
+            .clicked()
+        {
+            app.open_models();
+        }
+        return;
+    };
+    let name = current.model.clone();
+    let hint = format!("{} · {}", name, current.endpoint);
     let trigger = ui
         .button(compact_label(&name))
         .icon(IconName::Cpu)
         .small()
         .ghost()
-        .aria_label(t!("chat-assignee"))
-        .tooltip(&name);
+        .aria_label(t!("model-change"))
+        .tooltip(&hint);
     let trigger = if compact && name.chars().count() > 8 {
         trigger.icon_only()
     } else {
@@ -369,46 +359,38 @@ fn agent_picker(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, compact: bool) {
         .side(Side::Top)
         .align(Align::End)
         .children(|ui| {
-            for (id, name) in adapter_options(app) {
-                ui.key(id.as_str(), |ui| {
+            for (id, connection) in app.models.connections.iter().enumerate() {
+                let name = super::models::connection_name(connection);
+                ui.key(id, |ui| {
                     if ui
                         .menu_item(&name)
-                        .icon(if app.selected_worker_adapter == id {
+                        .icon(if app.models.active == Some(id) {
                             IconName::Check
                         } else {
                             IconName::Cpu
                         })
                         .clicked()
                     {
-                        selected = Some(id.clone());
+                        selected = Some(id);
                     }
                 });
             }
             ui.menu_separator();
             if ui
-                .menu_item(t!("open-settings"))
+                .menu_item(t!("nav-models"))
                 .icon(IconName::Settings)
                 .clicked()
             {
-                app.view_mode = ViewMode::Agents;
+                app.open_models();
             }
         });
     if let Some(id) = selected {
-        app.new_agent_chat(&id);
+        app.choose_model(id);
     }
 }
 
 fn task_options(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let adapters = adapter_options(app);
-    let mut dependencies = vec![(None, t!("dependency-none").to_string())];
-    for task in app.tasks.iter().rev() {
-        let title: String = task.title.chars().take(24).collect();
-        dependencies.push((
-            Some(task.id.clone()),
-            t!("dependency-label", id = &task.id, title = title).to_string(),
-        ));
-    }
     ui.column()
         .w_fill()
         .gap(7)
@@ -429,18 +411,6 @@ fn task_options(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 ui.text_input(&mut app.check_command_input)
                     .placeholder(t!("check-command"))
                     .mono()
-                    .small()
-                    .w_fill();
-            });
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(t!("reviewer")).text_sm().w(99).muted();
-                ui.select(&mut app.selected_reviewer_adapter, &adapters)
-                    .small()
-                    .w_fill();
-            });
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(t!("depends")).text_sm().w(99).muted();
-                ui.select(&mut app.selected_dependency_task, &dependencies)
                     .small()
                     .w_fill();
             });
@@ -552,7 +522,7 @@ fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
 }
 
 // Each explicit follow-up gets a separate reply. Only fold completed activity,
-// keeping failures and messages from external agents in the conversation.
+// keeping failures and archived messages in the conversation.
 fn render_reply(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord, log: &[TimelineEntry]) {
     let Some(first) = log.first() else { return };
     ui.key(("reply", first.id), |ui| {
@@ -747,52 +717,43 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     let active = task.status.is_active() && task.status != TaskStatus::Merging;
     let failed = matches!(task.status, TaskStatus::Failed { .. });
     let interrupted = matches!(task.status, TaskStatus::Interrupted { .. });
-    let worker_available = app
-        .adapter_infos
-        .iter()
-        .any(|a| a.id == task.worker_adapter_id);
-    let available = worker_available
-        && app
-            .adapter_infos
-            .iter()
-            .any(|a| a.id == task.reviewer_adapter_id);
-    let can_repair = available
-        && (awaiting
-            || (failed
-                && task
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|wt| wt.worktree_path.exists())));
-
-    if !active && !awaiting && !failed && !interrupted {
-        if worker_available && task.status != TaskStatus::Merging {
-            let name = agent_name(app, &task.worker_adapter_id);
-            if ui
-                .button(t!("chat-another-with", agent = name))
+    let native = task.worker_adapter_id == NATIVE_AGENT_ID
+        && matches!(task.reviewer_adapter_id.as_str(), "" | NATIVE_AGENT_ID);
+    let demo = matches!(
+        task.worker_adapter_id.as_str(),
+        "scripted-mvp" | "scripted-fast"
+    ) && matches!(
+        task.reviewer_adapter_id.as_str(),
+        "scripted-mvp" | "scripted-fast"
+    ) && app.selected_project().is_some_and(|p| p.is_demo);
+    let reply = task.status == TaskStatus::AwaitingReply;
+    if !native && !demo {
+        ui.text(t!("chat-archived-hint")).muted().text_sm().w_fill();
+    }
+    if (!native && !demo) || (!active && !awaiting && !reply && !failed && !interrupted) {
+        if task.status != TaskStatus::Merging
+            && ui
+                .button(t!("chat-another"))
                 .icon(IconName::Edit)
                 .ghost()
                 .small()
                 .self_center()
                 .clicked()
-            {
-                app.new_agent_chat(&task.worker_adapter_id);
-            }
+        {
+            app.new_thread();
         }
         return;
     }
-    if !available
-        && !active
-        && ui
-            .button(t!("agent-disabled-help"))
-            .icon(IconName::Settings)
-            .ghost()
-            .small()
-            .clicked()
-    {
-        app.view_mode = ViewMode::Agents;
+    let can_repair = awaiting
+        || reply
+        || (failed
+            && task
+                .worktree
+                .as_ref()
+                .is_some_and(|wt| wt.worktree_path.exists()));
+    if !reply {
+        task_actions(app, ui, task, active, awaiting, interrupted);
     }
-
-    task_actions(app, ui, task, active, awaiting, interrupted && available);
     if active || can_repair {
         ui.column()
             .w_fill()
@@ -817,15 +778,12 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     5,
                 );
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.icon(IconName::Cpu)
-                        .size(14)
-                        .text_color(t.muted_foreground);
-                    ui.text(agent_name(app, &task.worker_adapter_id))
-                        .text_sm()
-                        .truncate()
-                        .w_fill()
-                        .muted()
-                        .tooltip(&task.worker_adapter_id);
+                    if native {
+                        model_picker(app, ui, false);
+                    } else {
+                        ui.text(t!("chat-demo-agent")).muted().text_sm();
+                    }
+                    ui.spacer();
                     let terminal = terminal_goal(&app.repair_instruction_input).is_some();
                     if can_repair || terminal {
                         let empty = app.repair_instruction_input.trim().is_empty();

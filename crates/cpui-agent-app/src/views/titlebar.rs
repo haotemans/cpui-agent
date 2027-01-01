@@ -52,8 +52,7 @@ pub fn render(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             IconName::MessageSquare,
                             t!("thread-home"),
                         ),
-                        (ViewMode::FleetBoard, IconName::Layers, t!("nav-board")),
-                        (ViewMode::Agents, IconName::Users, t!("nav-agents")),
+                        (ViewMode::Models, IconName::Settings, t!("nav-models")),
                         (ViewMode::AiBrowser, IconName::Compass, t!("nav-browser")),
                     ] {
                         s.item(view, &label).icon(icon).icon_only().tooltip(label);

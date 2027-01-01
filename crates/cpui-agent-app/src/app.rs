@@ -6,20 +6,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
+use crate::models::Models;
 use cpui::i18n::Message;
 use cpui::{App, Appearance, Color, Ui, t};
 use cpui_agent_orchestrator::{
     NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy, TaskRecord,
 };
-use cpui_agent_persistence::{
-    JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject, UiLanguage,
-    WorkspaceSettings,
-};
-use cpui_agent_runtime::{
-    AdapterInfo, AdapterRegistry, AgentProbeStatus, AgentProfile, AgentProtocol,
-    ModelCapabilityTier, NativeAgentConfig, NativeStance, merge_with_builtin_catalog, probe_agent,
-    run_install_command, split_args_template,
-};
+use cpui_agent_persistence::{JsonFileStore, PersistedProject, UiLanguage, WorkspaceSettings};
+use cpui_agent_runtime::{AdapterRegistry, ModelConnection, NATIVE_AGENT_ID};
 use cpui_agent_tools::{
     AiElementKind, BrowserAccessPolicy, BrowserError, BrowserPage, HttpMethod, ShellBlock,
     ShellGuardDecision, ShellPolicyMode, ShellRunOptions, ShellScope, evaluate_shell_policy,
@@ -27,18 +21,16 @@ use cpui_agent_tools::{
 };
 use cpui_agent_workspace::{
     DemoRepoFixture, GitWorkspaceManager, RepoInfo, WorkspaceError, WorkspaceService,
-    default_demo_check_command,
 };
 
 use crate::i18n;
-use crate::terminal::{Context as TerminalContext, Dock, Provider};
+use crate::terminal::{Context as TerminalContext, Dock};
 use crate::{brand, views};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
-    FleetBoard,
     SessionDetail,
-    Agents,
+    Models,
     AiBrowser,
 }
 
@@ -94,29 +86,6 @@ pub const APPEARANCE_OPTIONS: [(Appearance, &str); 3] = [
     (Appearance::Dark, "theme-dark"),
 ];
 
-pub const CONCURRENCY_OPTIONS: [(usize, &str); 4] = [
-    (1, "workers-one"),
-    (2, "workers-two"),
-    (3, "workers-three"),
-    (4, "workers-four"),
-];
-
-pub const STANCE_OPTIONS: [(NativeStance, &str); 2] = [
-    (NativeStance::LeadAdvisor, "stance-advisor"),
-    (NativeStance::Deputy, "stance-deputy"),
-];
-
-pub const CAPABILITY_OPTIONS: [(ModelCapabilityTier, &str); 3] = [
-    (ModelCapabilityTier::Frontier, "tier-frontier"),
-    (ModelCapabilityTier::Standard, "tier-standard"),
-    (ModelCapabilityTier::Guided, "tier-guided"),
-];
-
-pub const PROTOCOL_OPTIONS: [(AgentProtocol, &str); 2] = [
-    (AgentProtocol::CliPrompt, "protocol-cli"),
-    (AgentProtocol::PiJsonl, "protocol-pi"),
-];
-
 pub const SHELL_SCOPE_OPTIONS: [(ShellScope, &str); 2] = [
     (ShellScope::SelectedWorktree, "scope-worktree"),
     (ShellScope::ProjectRoot, "scope-root"),
@@ -159,20 +128,7 @@ pub struct PendingToast {
 }
 
 pub enum WorkbenchEvent {
-    AgentProbeCompleted {
-        id: String,
-        status: AgentProbeStatus,
-    },
-    AgentScanCompleted,
-    AgentInstallChunk {
-        id: String,
-        line: String,
-    },
-    AgentInstallFinished {
-        id: String,
-        exit_code: Result<i32, String>,
-        probe: Option<AgentProbeStatus>,
-    },
+    ModelProbed(ModelConnection, Result<(), String>),
     ShellOutputChunk {
         block_id: String,
         line: String,
@@ -198,8 +154,6 @@ struct ComposerDraft {
     title: String,
     prompt: String,
     check_command: String,
-    dependency: Option<String>,
-    reviewer: String,
 }
 
 pub struct CpuiAgentApp {
@@ -223,32 +177,9 @@ pub struct CpuiAgentApp {
     pub timeline_filter: TimelineFilter,
     pub selected_diff_file: Option<String>,
 
-    pub adapter_infos: Vec<AdapterInfo>,
-    pub selected_worker_adapter: String,
-    pub selected_reviewer_adapter: String,
-    pub selected_dependency_task: Option<String>,
+    pub models: Models,
     pub max_concurrency: usize,
     pub repair_instruction_input: String,
-
-    // Native Agent & Adaptive Prompt Engine state
-    pub native_agent_config: NativeAgentConfig,
-    pub show_prompt_preview: bool,
-
-    // BYO-Agent Hub state
-    pub agent_profiles: Vec<AgentProfile>,
-    pub agent_probes: HashMap<String, AgentProbeStatus>,
-    pub agent_install_logs: HashMap<String, Vec<String>>,
-    pub installing_agent_id: Option<String>,
-    pub scanning_agents: bool,
-    pub custom_agent_id: String,
-    pub custom_agent_name: String,
-    pub custom_agent_program: String,
-    pub custom_agent_args: String,
-    pub custom_agent_install_cmd: String,
-    pub custom_agent_protocol: AgentProtocol,
-    pub custom_agent_capability: ModelCapabilityTier,
-    pub custom_agent_model_hint: String,
-    pub custom_agent_stdin: bool,
 
     // AI Shell state
     pub dock: Dock,
@@ -284,10 +215,10 @@ pub struct CpuiAgentApp {
     pub show_task_options: bool,
     pub show_timeline: bool,
     pub(crate) jump_to_latest: bool,
-    pub collapsed_agents: HashSet<String>,
+    pub collapsed_projects: HashSet<String>,
     pub show_session_search: bool,
-    // A new chat belongs to the chosen worker and project. Follow-ups belong to the task.
-    composer_drafts: HashMap<(Option<String>, String), ComposerDraft>,
+    // A new chat belongs to the chosen project. Follow-ups belong to the task.
+    composer_drafts: HashMap<Option<String>, ComposerDraft>,
     repair_drafts: HashMap<String, String>,
     pub language: UiLanguage,
     pub appearance: Appearance,
@@ -324,25 +255,11 @@ impl CpuiAgentApp {
             .iter()
             .find(|p| Some(&p.id) == selected_project_id.as_ref())
             .map(|p| (p.path.clone(), p.default_check_command.clone()))
-            .unwrap_or_else(|| (String::new(), default_demo_check_command()));
+            .unwrap_or_default();
 
-        let native_agent_config = persisted_to_native(&loaded.native_agent);
-        let saved_profiles: Vec<AgentProfile> = loaded
-            .agent_profiles
-            .iter()
-            .map(persisted_to_profile)
-            .collect();
-        let agent_profiles = merge_with_builtin_catalog(saved_profiles);
-
+        let models = Models::load(&loaded.native_agent);
         let workspace_mgr = Arc::new(GitWorkspaceManager::new());
-        let mut adapters = AdapterRegistry::default_mvp(config.step_delay);
-        adapters.sync_native_agent(&native_agent_config);
-        adapters.sync_profiles(&agent_profiles);
-        let adapter_infos = adapters.list_infos();
-        let default_adapter_id = adapter_infos
-            .first()
-            .map(|a| a.id.clone())
-            .unwrap_or_else(|| "scripted-mvp".to_string());
+        let adapters = AdapterRegistry::new(models.config(), config.step_delay);
         let (event_tx, event_rx) = mpsc::channel();
         let (workbench_tx, workbench_rx) = mpsc::channel();
 
@@ -372,12 +289,6 @@ impl CpuiAgentApp {
                 .max_by_key(|task| (saved_chat.as_ref() == Some(&task.id), task.updated_at_ms))
         };
         let selected_task_id = selected.map(|task| task.id.clone());
-        let selected_worker_adapter = selected
-            .map(|task| task.worker_adapter_id.clone())
-            .or(saved_agent)
-            .filter(|id| adapter_infos.iter().any(|agent| agent.id == *id))
-            .unwrap_or_else(|| default_adapter_id.clone());
-
         let mut app = Self {
             data_dir: config.data_dir,
             orchestrator,
@@ -396,28 +307,9 @@ impl CpuiAgentApp {
             session_search: String::new(),
             timeline_filter: TimelineFilter::All,
             selected_diff_file: None,
-            adapter_infos,
-            selected_worker_adapter,
-            selected_reviewer_adapter: default_adapter_id,
-            selected_dependency_task: None,
+            models,
             max_concurrency,
             repair_instruction_input: String::new(),
-            native_agent_config,
-            show_prompt_preview: false,
-            agent_profiles,
-            agent_probes: HashMap::new(),
-            agent_install_logs: HashMap::new(),
-            installing_agent_id: None,
-            scanning_agents: false,
-            custom_agent_id: String::new(),
-            custom_agent_name: String::new(),
-            custom_agent_program: String::new(),
-            custom_agent_args: "-p {prompt}".to_string(),
-            custom_agent_install_cmd: String::new(),
-            custom_agent_protocol: AgentProtocol::CliPrompt,
-            custom_agent_capability: ModelCapabilityTier::Frontier,
-            custom_agent_model_hint: "astra".to_string(),
-            custom_agent_stdin: false,
             dock: Dock::default(),
             shell_next_seq: 1,
             browser_url_input: "http://127.0.0.1:3000".to_string(),
@@ -447,7 +339,7 @@ impl CpuiAgentApp {
             show_task_options: false,
             show_timeline: false,
             jump_to_latest: true,
-            collapsed_agents: HashSet::new(),
+            collapsed_projects: HashSet::new(),
             show_session_search: false,
             composer_drafts: HashMap::new(),
             repair_drafts: HashMap::new(),
@@ -483,64 +375,38 @@ impl CpuiAgentApp {
     }
 
     fn activate_project(&mut self, project: &PersistedProject) {
-        let worker = self.selected_worker_adapter.clone();
-        self.set_composer_context(Some(project), worker);
+        self.set_composer_context(Some(project));
         self.repo_path_input = project.path.clone();
         self.inline_error = None;
     }
 
-    fn set_composer_context(&mut self, project: Option<&PersistedProject>, worker: String) {
-        let project_id = project.map(|p| p.id.clone());
-        if self.selected_project_id == project_id && self.selected_worker_adapter == worker {
+    fn set_composer_context(&mut self, project: Option<&PersistedProject>) {
+        let next = project.map(|p| p.id.clone());
+        if self.selected_project_id == next {
             return;
         }
-
-        let old = (
-            self.selected_project_id.take(),
-            std::mem::take(&mut self.selected_worker_adapter),
-        );
-        let next = (project_id, worker);
         let previous = ComposerDraft {
             title: std::mem::take(&mut self.task_title_input),
             prompt: std::mem::take(&mut self.task_prompt_input),
             check_command: std::mem::take(&mut self.check_command_input),
-            dependency: self.selected_dependency_task.take(),
-            reviewer: self.selected_reviewer_adapter.clone(),
         };
-        // Keep the very first message when a repository is picked after typing.
-        self.composer_drafts.insert(old, previous);
-        let mut draft = self
+        self.composer_drafts
+            .insert(self.selected_project_id.take(), previous);
+        // A prompt entered before choosing the first project follows that project.
+        let draft = self
             .composer_drafts
             .remove(&next)
-            .or_else(|| self.composer_drafts.remove(&(None, next.1.clone())))
-            .unwrap_or_default();
-        if draft.check_command.is_empty() {
-            draft.check_command = project
-                .map(|p| p.default_check_command.clone())
-                .unwrap_or_else(default_demo_check_command);
-        }
+            .or_else(|| self.composer_drafts.remove(&None))
+            .unwrap_or_else(|| ComposerDraft {
+                check_command: project
+                    .map(|p| p.default_check_command.clone())
+                    .unwrap_or_default(),
+                ..Default::default()
+            });
         self.task_title_input = draft.title;
         self.task_prompt_input = draft.prompt;
         self.check_command_input = draft.check_command;
-        self.selected_dependency_task = draft.dependency;
-        // A reviewer chosen for a different worker or project must not receive this draft.
-        self.selected_reviewer_adapter =
-            if self.adapter_infos.iter().any(|a| a.id == draft.reviewer) {
-                draft.reviewer
-            } else {
-                "scripted-mvp".to_owned()
-            };
-        (self.selected_project_id, self.selected_worker_adapter) = next;
-        self.dock.group.commands.pending_approval = None;
-    }
-
-    pub fn new_agent_chat(&mut self, worker: &str) {
-        if !self.adapter_infos.iter().any(|agent| agent.id == worker) {
-            return;
-        }
-        let project = self.selected_project().cloned();
-        self.set_composer_context(project.as_ref(), worker.to_owned());
-        self.new_thread();
+        self.selected_project_id = next;
     }
 
     fn focus_thread(&mut self, next: Option<String>) {
@@ -575,16 +441,8 @@ impl CpuiAgentApp {
             .iter()
             .find(|p| task.repo_path == Path::new(&p.path))
             .cloned();
-        let worker = task.worker_adapter_id.clone();
-        self.collapsed_agents.remove(&worker);
-        // A disabled worker's history is still readable. Never route a new message to it.
-        let available = self.adapter_infos.iter().any(|a| a.id == worker);
-        let composer_worker = if available {
-            worker
-        } else {
-            self.selected_worker_adapter.clone()
-        };
-        self.set_composer_context(project.as_ref(), composer_worker);
+        self.collapsed_projects.remove(&task.project_id);
+        self.set_composer_context(project.as_ref());
         self.repo_path_input = project.map(|p| p.path).unwrap_or_default();
         self.inline_error = None;
         self.show_project_form = false;
@@ -597,7 +455,9 @@ impl CpuiAgentApp {
         self.session_search.clear();
         self.show_session_search = false;
         self.session_filter = SessionFilter::All;
-        self.collapsed_agents.remove(&self.selected_worker_adapter);
+        if let Some(id) = &self.selected_project_id {
+            self.collapsed_projects.remove(id);
+        }
         self.show_task_options = false;
         self.inline_error = None;
         self.sync_meta();
@@ -627,232 +487,77 @@ impl CpuiAgentApp {
         if self.start_task_from_composer().is_ok() {
             self.task_title_input.clear();
             self.task_prompt_input.clear();
-            self.selected_dependency_task = None;
             self.show_task_options = false;
             self.show_timeline = false;
             self.view_mode = ViewMode::SessionDetail;
-            self.collapsed_agents.remove(&self.selected_worker_adapter);
+            if let Some(id) = &self.selected_project_id {
+                self.collapsed_projects.remove(id);
+            }
         }
     }
 
-    // ---- Native Agent & BYO-Agent Hub ----
-
-    pub fn sync_native_to_orchestrator(&self) {
-        let persisted = native_to_persisted(&self.native_agent_config);
-        self.orchestrator
-            .sync_native_agent(&self.native_agent_config, persisted);
+    pub fn sync_models(&self) {
+        self.orchestrator.sync_native_agent(
+            &self.models.config(),
+            self.models
+                .persisted(self.orchestrator.native_agent_config()),
+        );
     }
 
-    pub fn refresh_adapter_infos(&mut self) {
-        self.adapter_infos = self.orchestrator.adapter_infos();
-        if !self
-            .adapter_infos
-            .iter()
-            .any(|a| a.id == self.selected_worker_adapter)
+    pub fn choose_model(&mut self, index: usize) {
+        if index >= self.models.connections.len() {
+            return;
+        }
+        self.models.active = Some(index);
+        self.models.edit(Some(index));
+        self.sync_models();
+        self.inline_error = None;
+    }
+
+    pub fn open_models(&mut self) {
+        self.view_mode = ViewMode::Models;
+        self.models.edit(self.models.active);
+    }
+
+    pub fn test_model(&mut self) {
+        if self.models.testing {
+            return;
+        }
+        let connection = match self.models.candidate() {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.models.result = Some(Err(error));
+                return;
+            }
+        };
+        self.models.testing = true;
+        self.models.result = None;
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let result = connection.probe();
+            let _ = tx.send(WorkbenchEvent::ModelProbed(connection, result));
+            if let Some(cb) = wake {
+                cb();
+            }
+        });
+    }
+
+    fn ensure_model(&mut self) -> Result<(), String> {
+        if self
+            .models
+            .current()
+            .is_some_and(|model| model.ready().is_ok())
         {
-            let project = self.selected_project().cloned();
-            self.set_composer_context(project.as_ref(), "scripted-mvp".to_string());
+            return Ok(());
         }
-        if !self
-            .adapter_infos
-            .iter()
-            .any(|a| a.id == self.selected_reviewer_adapter)
-        {
-            self.selected_reviewer_adapter = "scripted-mvp".to_string();
-        }
-    }
-
-    pub fn sync_agents_to_orchestrator(&mut self) {
-        let persisted: Vec<PersistedAgentProfile> = self
-            .agent_profiles
-            .iter()
-            .map(profile_to_persisted)
-            .collect();
-        self.orchestrator
-            .sync_agent_profiles(&self.agent_profiles, persisted);
-        self.refresh_adapter_infos();
-    }
-
-    pub fn scan_agents(&mut self) {
-        if self.scanning_agents {
-            return;
-        }
-        self.scanning_agents = true;
-        let profiles = self.agent_profiles.clone();
-        let tx = self.workbench_tx.clone();
-        let wake = self.wake_cb.clone();
-        thread::spawn(move || {
-            for profile in profiles {
-                let status = probe_agent(&profile);
-                let _ = tx.send(WorkbenchEvent::AgentProbeCompleted {
-                    id: profile.id,
-                    status,
-                });
-                if let Some(cb) = &wake {
-                    cb();
-                }
-            }
-            let _ = tx.send(WorkbenchEvent::AgentScanCompleted);
-            if let Some(cb) = &wake {
-                cb();
-            }
-        });
-    }
-
-    pub fn probe_single_agent(&mut self, id: &str) {
-        let Some(profile) = self.agent_profiles.iter().find(|p| p.id == id).cloned() else {
-            return;
+        self.open_models();
+        let error = match self.models.current() {
+            Some(model) => model.ready().err().unwrap_or_default(),
+            None => t!("model-required").to_string(),
         };
-        let tx = self.workbench_tx.clone();
-        let wake = self.wake_cb.clone();
-        thread::spawn(move || {
-            let status = probe_agent(&profile);
-            let _ = tx.send(WorkbenchEvent::AgentProbeCompleted {
-                id: profile.id,
-                status,
-            });
-            if let Some(cb) = &wake {
-                cb();
-            }
-        });
-    }
-
-    pub fn install_agent(&mut self, id: &str) {
-        if self.installing_agent_id.is_some() {
-            return;
-        }
-        let Some(profile) = self.agent_profiles.iter().find(|p| p.id == id).cloned() else {
-            return;
-        };
-        let cmd = profile.install_command.trim().to_string();
-        if cmd.is_empty() {
-            self.pending_toasts.push(PendingToast {
-                message: t!("install-required", id = id).to_string(),
-                is_error: true,
-            });
-            return;
-        }
-
-        self.installing_agent_id = Some(id.to_string());
-        self.agent_install_logs
-            .insert(id.to_string(), vec![format!("$ {cmd}")]);
-        let tx = self.workbench_tx.clone();
-        let wake = self.wake_cb.clone();
-        thread::spawn(move || {
-            let id_clone = profile.id.clone();
-            let res = run_install_command(&cmd, &mut |line| {
-                let _ = tx.send(WorkbenchEvent::AgentInstallChunk {
-                    id: id_clone.clone(),
-                    line: line.to_string(),
-                });
-                if let Some(cb) = &wake {
-                    cb();
-                }
-            })
-            .map_err(|e| e.to_string());
-
-            let probe = if matches!(res, Ok(0)) {
-                Some(probe_agent(&profile))
-            } else {
-                None
-            };
-            let _ = tx.send(WorkbenchEvent::AgentInstallFinished {
-                id: profile.id,
-                exit_code: res,
-                probe,
-            });
-            if let Some(cb) = &wake {
-                cb();
-            }
-        });
-    }
-
-    pub fn toggle_agent_enabled(&mut self, id: &str) {
-        if let Some(profile) = self.agent_profiles.iter_mut().find(|p| p.id == id) {
-            profile.enabled = !profile.enabled;
-            let message = if profile.enabled {
-                t!("agent-enabled", id = id)
-            } else {
-                t!("agent-disabled", id = id)
-            };
-            self.pending_toasts.push(PendingToast {
-                message: message.to_string(),
-                is_error: false,
-            });
-            self.sync_agents_to_orchestrator();
-        }
-    }
-
-    pub fn add_custom_agent(&mut self) {
-        let id = self.custom_agent_id.trim().to_string();
-        let program = self.custom_agent_program.trim().to_string();
-        if id.is_empty() || program.is_empty() {
-            self.pending_toasts.push(PendingToast {
-                message: t!("agent-required").to_string(),
-                is_error: true,
-            });
-            return;
-        }
-        if matches!(
-            id.as_str(),
-            "scripted-mvp" | "scripted-fast" | "native-agent"
-        ) {
-            self.pending_toasts.push(PendingToast {
-                message: t!("agent-reserved", id = &id).to_string(),
-                is_error: true,
-            });
-            return;
-        }
-        let display_name = if self.custom_agent_name.trim().is_empty() {
-            id.clone()
-        } else {
-            self.custom_agent_name.trim().to_string()
-        };
-        let args_template = split_args_template(&self.custom_agent_args);
-        let profile = AgentProfile {
-            id: id.clone(),
-            display_name,
-            description: "User-registered custom agent CLI.".to_string(),
-            program,
-            args_template,
-            protocol: self.custom_agent_protocol,
-            prompt_via_stdin: self.custom_agent_stdin,
-            install_command: self.custom_agent_install_cmd.trim().to_string(),
-            homepage: String::new(),
-            capability_tier: self.custom_agent_capability,
-            model_hint: self.custom_agent_model_hint.trim().to_string(),
-            enabled: true,
-            builtin_catalog: false,
-        };
-        if let Some(existing) = self.agent_profiles.iter_mut().find(|p| p.id == id) {
-            *existing = profile;
-        } else {
-            self.agent_profiles.push(profile);
-        }
-        self.custom_agent_id.clear();
-        self.custom_agent_name.clear();
-        self.custom_agent_program.clear();
-        self.custom_agent_install_cmd.clear();
-        self.sync_agents_to_orchestrator();
-        self.pending_toasts.push(PendingToast {
-            message: t!("agent-added", id = &id).to_string(),
-            is_error: false,
-        });
-    }
-
-    pub fn remove_agent_profile(&mut self, id: &str) {
-        let before = self.agent_profiles.len();
-        self.agent_profiles
-            .retain(|p| p.id != id || p.builtin_catalog);
-        if self.agent_profiles.len() < before {
-            self.agent_probes.remove(id);
-            self.agent_install_logs.remove(id);
-            self.sync_agents_to_orchestrator();
-            self.pending_toasts.push(PendingToast {
-                message: t!("agent-removed", id = id).to_string(),
-                is_error: false,
-            });
-        }
+        self.models.result = Some(Err(error.clone()));
+        Err(error)
     }
 
     // ---- AI Shell ----
@@ -861,10 +566,7 @@ impl CpuiAgentApp {
         let key = if let Some(id) = self.selected_task_id.as_ref() {
             TerminalContext::Chat(id.clone())
         } else {
-            TerminalContext::Draft(
-                self.selected_project_id.clone(),
-                self.selected_worker_adapter.clone(),
-            )
+            TerminalContext::Draft(self.selected_project_id.clone())
         };
         self.dock.sync(key);
     }
@@ -920,14 +622,9 @@ impl CpuiAgentApp {
         let Some((path, _)) = self.shell_target(scope) else {
             return false;
         };
-        let provider = if self.selected_worker_adapter == "claude" {
-            Provider::Claude
-        } else {
-            Provider::Codex
-        };
         let wake = self.wake_cb.clone().unwrap_or_else(|| Arc::new(|| {}));
         self.dock.open = true;
-        self.dock.group.open(path, provider, wake, goal);
+        self.dock.group.open(path, wake, goal);
         true
     }
 
@@ -1291,7 +988,7 @@ impl CpuiAgentApp {
                     base_branch: info.current_branch,
                     default_check_command: match existing {
                         Some(project) => project.default_check_command.clone(),
-                        None if self.selected_project_id.is_some() => default_demo_check_command(),
+                        None if self.selected_project_id.is_some() => String::new(),
                         None => self.check_command_input.trim().to_string(),
                     },
                     is_demo: existing.is_some_and(|p| p.is_demo),
@@ -1330,11 +1027,10 @@ impl CpuiAgentApp {
         if title.is_empty() {
             return Err(self.show_inline_error(t!("title-required")));
         }
-        let check_command = if self.check_command_input.trim().is_empty() {
-            project.default_check_command.clone()
-        } else {
-            self.check_command_input.trim().to_string()
-        };
+        if !project.is_demo {
+            self.ensure_model()?;
+        }
+        let check_command = self.check_command_input.trim().to_string();
         let prompt = if self.task_prompt_input.trim().is_empty() {
             title.clone()
         } else {
@@ -1350,9 +1046,16 @@ impl CpuiAgentApp {
                 title,
                 prompt,
                 check_command,
-                worker_adapter_id: Some(self.selected_worker_adapter.clone()),
-                reviewer_adapter_id: Some(self.selected_reviewer_adapter.clone()),
-                depends_on: self.selected_dependency_task.clone(),
+                worker_adapter_id: Some(
+                    if project.is_demo {
+                        "scripted-mvp"
+                    } else {
+                        NATIVE_AGENT_ID
+                    }
+                    .into(),
+                ),
+                reviewer_adapter_id: None,
+                depends_on: None,
             })
             .map_err(|e| self.show_inline_error(i18n::task_error_message(e)))?;
 
@@ -1365,9 +1068,6 @@ impl CpuiAgentApp {
     }
 
     pub fn run_demo_mvp(&mut self) -> Result<String, String> {
-        self.new_agent_chat("scripted-mvp");
-        self.selected_reviewer_adapter = "scripted-mvp".to_string();
-        self.selected_dependency_task = None;
         self.init_demo_repo()?;
         let id = self.start_task_from_composer()?;
         self.task_title_input.clear();
@@ -1375,16 +1075,7 @@ impl CpuiAgentApp {
         Ok(id)
     }
 
-    pub fn launch_demo_fleet(&mut self) -> Result<Vec<String>, String> {
-        self.launch_demo_sessions(true)
-    }
-
-    /// Three independent chats, so a preview can be reopened without a waiting dependency.
     pub fn launch_demo_chats(&mut self) -> Result<Vec<String>, String> {
-        self.launch_demo_sessions(false)
-    }
-
-    fn launch_demo_sessions(&mut self, with_dependency: bool) -> Result<Vec<String>, String> {
         let project = if let Some(proj) = self.projects.iter().find(|p| p.is_demo).cloned() {
             self.select_project(&proj.id);
             proj
@@ -1419,35 +1110,17 @@ impl CpuiAgentApp {
             t!("demo-receipt-prompt").to_string(),
             None,
         )?;
-        let id3 = if with_dependency {
-            start(
-                "scripted-fast",
-                t!("demo-report-title").to_string(),
-                t!("demo-report-prompt", id = &id1).to_string(),
-                Some(id1.clone()),
-            )?
-        } else {
-            start(
-                "scripted-fast",
-                t!("demo-summary-title").to_string(),
-                t!("demo-summary-prompt").to_string(),
-                None,
-            )?
-        };
+        let id3 = start(
+            "scripted-fast",
+            t!("demo-summary-title").to_string(),
+            t!("demo-summary-prompt").to_string(),
+            None,
+        )?;
         self.focus_thread(Some(id1.clone()));
         self.sync_meta();
         self.inline_error = None;
-        if with_dependency {
-            self.view_mode = ViewMode::FleetBoard;
-            self.pending_toasts.push(PendingToast {
-                message: t!("fleet-launched", first = &id1, second = &id2, third = &id3)
-                    .to_string(),
-                is_error: false,
-            });
-        } else {
-            self.task_title_input.clear();
-            self.task_prompt_input.clear();
-        }
+        self.task_title_input.clear();
+        self.task_prompt_input.clear();
         Ok(vec![id1, id2, id3])
     }
 
@@ -1462,6 +1135,14 @@ impl CpuiAgentApp {
             {
                 self.repair_instruction_input.clear();
             }
+            return;
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|t| t.id == task_id && t.worker_adapter_id == NATIVE_AGENT_ID)
+            && self.ensure_model().is_err()
+        {
             return;
         }
         match self.orchestrator.request_repair(task_id, instructions) {
@@ -1508,7 +1189,7 @@ impl CpuiAgentApp {
         };
         let settings = WorkspaceSettings {
             selected_chat_id: self.selected_task_id.clone(),
-            selected_agent_id: Some(self.selected_worker_adapter.clone()),
+            selected_agent_id: Some(NATIVE_AGENT_ID.into()),
             language: self.language,
             appearance: appearance_str.to_string(),
             sidebar_width: self.sidebar_width,
@@ -1553,61 +1234,10 @@ impl CpuiAgentApp {
                         self.finish_opening_project(result);
                     }
                 }
-                WorkbenchEvent::AgentProbeCompleted { id, status } => {
-                    self.agent_probes.insert(id, status);
-                }
-                WorkbenchEvent::AgentScanCompleted => {
-                    self.scanning_agents = false;
-                }
-                WorkbenchEvent::AgentInstallChunk { id, line } => {
-                    let logs = self.agent_install_logs.entry(id).or_default();
-                    if logs.len() < 300 {
-                        logs.push(line);
-                    }
-                }
-                WorkbenchEvent::AgentInstallFinished {
-                    id,
-                    exit_code,
-                    probe,
-                } => {
-                    if self.installing_agent_id.as_deref() == Some(id.as_str()) {
-                        self.installing_agent_id = None;
-                    }
-                    let logs = self.agent_install_logs.entry(id.clone()).or_default();
-                    match exit_code {
-                        Ok(0) => {
-                            logs.push(t!("install-ok").to_string());
-                            if let Some(status) = probe {
-                                let installed = status.installed;
-                                self.agent_probes.insert(id.clone(), status);
-                                if installed
-                                    && let Some(p) =
-                                        self.agent_profiles.iter_mut().find(|p| p.id == id)
-                                {
-                                    p.enabled = true;
-                                }
-                                self.sync_agents_to_orchestrator();
-                            }
-                            self.pending_toasts.push(PendingToast {
-                                message: t!("installed-agent", id = &id).to_string(),
-                                is_error: false,
-                            });
-                        }
-                        Ok(code) => {
-                            logs.push(t!("install-failed", code = code).to_string());
-                            self.pending_toasts.push(PendingToast {
-                                message: t!("install-exit", id = &id, code = code).to_string(),
-                                is_error: true,
-                            });
-                        }
-                        Err(err) => {
-                            logs.push(t!("install-error", error = &err).to_string());
-                            self.pending_toasts.push(PendingToast {
-                                message: t!("install-agent-failed", id = &id, error = &err)
-                                    .to_string(),
-                                is_error: true,
-                            });
-                        }
+                WorkbenchEvent::ModelProbed(connection, result) => {
+                    self.models.testing = false;
+                    if self.models.candidate().as_ref() == Ok(&connection) {
+                        self.models.result = Some(result);
                     }
                 }
                 WorkbenchEvent::ShellOutputChunk {
@@ -1689,9 +1319,8 @@ impl CpuiAgentApp {
 
     fn render_main(&mut self, ui: &mut Ui<'_>) {
         match self.view_mode {
-            ViewMode::FleetBoard => views::board::render_board(self, ui),
             ViewMode::SessionDetail => views::workspace::render_workspace(self, ui),
-            ViewMode::Agents => views::agents::render_agents(self, ui),
+            ViewMode::Models => views::models::render_models(self, ui),
             ViewMode::AiBrowser => views::browser::render_browser(self, ui),
         }
     }
@@ -1768,58 +1397,4 @@ impl App for CpuiAgentApp {
 
 pub fn tinted(base: Color, tint: Color, amount: f32) -> Color {
     base.mix(tint, amount)
-}
-
-fn native_to_persisted(cfg: &NativeAgentConfig) -> PersistedNativeAgentConfig {
-    PersistedNativeAgentConfig {
-        stance: cfg.stance.as_str().to_string(),
-        capability_tier: cfg.capability_tier.as_str().to_string(),
-        model_hint: cfg.model_hint.clone(),
-        custom_notes: cfg.custom_notes.clone(),
-    }
-}
-
-fn persisted_to_native(p: &PersistedNativeAgentConfig) -> NativeAgentConfig {
-    NativeAgentConfig {
-        stance: NativeStance::from_persisted(&p.stance),
-        capability_tier: ModelCapabilityTier::from_persisted(&p.capability_tier),
-        model_hint: p.model_hint.clone(),
-        custom_notes: p.custom_notes.clone(),
-    }
-}
-
-fn profile_to_persisted(p: &AgentProfile) -> PersistedAgentProfile {
-    PersistedAgentProfile {
-        id: p.id.clone(),
-        display_name: p.display_name.clone(),
-        description: p.description.clone(),
-        program: p.program.clone(),
-        args_template: p.args_template.clone(),
-        protocol: p.protocol.as_str().to_string(),
-        prompt_via_stdin: p.prompt_via_stdin,
-        install_command: p.install_command.clone(),
-        homepage: p.homepage.clone(),
-        capability_tier: p.capability_tier.as_str().to_string(),
-        model_hint: p.model_hint.clone(),
-        enabled: p.enabled,
-        builtin_catalog: p.builtin_catalog,
-    }
-}
-
-fn persisted_to_profile(p: &PersistedAgentProfile) -> AgentProfile {
-    AgentProfile {
-        id: p.id.clone(),
-        display_name: p.display_name.clone(),
-        description: p.description.clone(),
-        program: p.program.clone(),
-        args_template: p.args_template.clone(),
-        protocol: AgentProtocol::from_persisted(&p.protocol),
-        prompt_via_stdin: p.prompt_via_stdin,
-        install_command: p.install_command.clone(),
-        homepage: p.homepage.clone(),
-        capability_tier: ModelCapabilityTier::from_persisted(&p.capability_tier),
-        model_hint: p.model_hint.clone(),
-        enabled: p.enabled,
-        builtin_catalog: p.builtin_catalog,
-    }
 }

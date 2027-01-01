@@ -94,13 +94,32 @@ fn render_inspector(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskR
 
 pub(super) fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     let t = ui.theme();
+    let native = task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID;
+    let has_review = task.timeline.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            TimelineKind::ReviewerMessage | TimelineKind::ReviewVerdict
+        )
+    });
     let mut filter = app.timeline_filter;
+    if !has_review && filter == TimelineFilter::Reviewer {
+        filter = TimelineFilter::All;
+    }
     ui.segmented(&mut filter).small().w_fill().children(|s| {
         s.item(TimelineFilter::All, t!("all"));
-        s.item(TimelineFilter::Worker, t!("worker"));
+        s.item(
+            TimelineFilter::Worker,
+            if native {
+                t!("app-title")
+            } else {
+                t!("worker")
+            },
+        );
         s.item(TimelineFilter::Tools, t!("tools"));
         s.item(TimelineFilter::Checks, t!("checks"));
-        s.item(TimelineFilter::Reviewer, t!("reviewer"));
+        if has_review {
+            s.item(TimelineFilter::Reviewer, t!("reviewer"));
+        }
         s.item(TimelineFilter::Approval, t!("approval"));
     });
     app.timeline_filter = filter;
@@ -145,6 +164,7 @@ pub(super) fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &Ta
                             .children(|ui| {
                                 let badge = ui.badge(match entry.kind {
                                     TimelineKind::System => t!("event-system"),
+                                    TimelineKind::WorkerMessage if native => t!("app-title"),
                                     TimelineKind::WorkerMessage => t!("worker"),
                                     TimelineKind::ReviewerMessage => t!("reviewer"),
                                     TimelineKind::ToolCall => t!("event-tool"),
@@ -341,7 +361,6 @@ fn render_workspace_info(ui: &mut Ui<'_>, task: &TaskRecord) {
                     .map(|w| w.base_commit.as_str())
                     .unwrap_or("—");
                 let merge_commit = task.merge_commit.as_deref().unwrap_or("—");
-                let depends_on = task.depends_on.as_deref().unwrap_or("—");
 
                 ui.description_list().vertical().children(|d| {
                     d.item(t!("task-id")).text(&task.id);
@@ -351,11 +370,12 @@ fn render_workspace_info(ui: &mut Ui<'_>, task: &TaskRecord) {
                     d.item(t!("worktree-path")).text(&wt_path);
                     d.item(t!("base-commit")).text(base_commit);
                     d.item(t!("merge-commit")).text(merge_commit);
-                    d.item(t!("worker-adapter")).text(&task.worker_adapter_id);
-                    d.item(t!("reviewer-adapter"))
-                        .text(&task.reviewer_adapter_id);
-                    d.item(t!("depends-on")).text(depends_on);
-                    d.item(t!("workspace-check")).text(&task.check_command);
+                    if let Some(id) = &task.depends_on {
+                        d.item(t!("depends-on")).text(id);
+                    }
+                    if !task.check_command.is_empty() {
+                        d.item(t!("workspace-check")).text(&task.check_command);
+                    }
                     d.item(t!("prompt")).text(&task.prompt);
                 });
             });

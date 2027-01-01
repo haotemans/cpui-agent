@@ -10,3 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
+ureq.workspace = true
+url.workspace = true
+cpui-agent-tools = { path = "../cpui-agent-tools" }

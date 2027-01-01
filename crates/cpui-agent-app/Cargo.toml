@@ -1,6 +1,6 @@
 [package]
 name = "cpui-agent-app"
-description = "Yi multi-agent coding workspace"
+description = "Yi coding assistant and shared terminal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,5 +26,6 @@ cpui-agent-workspace = { path = "../cpui-agent-workspace" }
 find-msvc-tools = "0.1.18"
 
 [dev-dependencies]
+serde_json.workspace = true
 cpui-test.workspace = true
 tempfile.workspace = true

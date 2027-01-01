@@ -7,6 +7,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "../../test-support/model.rs"]
+mod model;
+use model::Model;
+
 fn app(dir: &Path) -> Harness<CpuiAgentApp> {
     let app = CpuiAgentApp::new(AppLaunchConfig {
         data_dir: dir.to_owned(),
@@ -59,6 +63,17 @@ fn wait(ui: &mut Harness<CpuiAgentApp>, check: impl Fn(&Terminal) -> bool) {
 fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     let tmp = tempfile::tempdir().unwrap();
     let mut ui = app(tmp.path());
+    let ready = r#"{"action":"line","command":"echo yi-terminal-ready"}"#;
+    let done = r#"{"action":"done","message":"yi-terminal-ready"}"#;
+    let model = Model::replies(&[
+        r#"{"action":"line","command":"pwd"}"#,
+        ready,
+        done,
+        ready,
+        done,
+    ]);
+    ui.app.models.connections.push(model.connection.clone());
+    ui.app.choose_model(0);
     ui.app.launch_demo_chats().unwrap();
     let end = Instant::now() + Duration::from_secs(28);
     while ui.app.tasks.len() != 3
@@ -100,9 +115,10 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     });
     preview(&mut ui, "yi-terminal");
 
-    ui.click(Role::Button, "交给 AI");
-    ui.click(Role::Button, "选择终端智能体");
-    ui.click(Role::MenuItem, "本地演示");
+    ui.click(Role::Button, "交给易");
+    assert!(ui.find(Role::Button, "选择终端智能体").is_none());
+    ui.app.dock.group.selected_mut().unwrap().goal = "查看当前目录并确认终端可用".into();
+    ui.frame();
     preview(&mut ui, "yi-handoff");
     ui.click(Role::Button, "开始接力");
     assert!(ui.find(Role::Button, "接回").is_some());
@@ -117,6 +133,19 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     );
     assert_eq!(&first, terminal(&ui).process());
     preview(&mut ui, "yi-complete");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[0]["body"]
+            .to_string()
+            .contains("查看当前目录并确认终端可用")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["body"]["model"] == "yi-test")
+    );
+    drop(requests);
 
     // Inject a proposal, never a live account. Nothing can run before a decision.
     let tab = ui.app.dock.group.selected_mut().unwrap();
@@ -162,7 +191,7 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
         format!("打开 {}（{}）", t.title, t.id)
     };
     let (one, two) = (open("task-001"), open("task-002"));
-    ui.click(Role::Button, "交给 AI");
+    ui.click(Role::Button, "继续交给易");
     ui.click(Role::Button, "开始接力");
     ui.click(Role::Button, &two);
     assert_ne!(terminal(&ui).process(), &first);
@@ -182,7 +211,7 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     preview(&mut ui, "yi-terminal-full");
     ui.click(Role::Button, "还原终端面板");
     ui.resize(860, 580);
-    let give = ui.get(Role::Button, "交给 AI").rect();
+    let give = ui.get(Role::Button, "继续交给易").rect();
     assert!(
         give.x + give.w <= 860.0 && give.y + give.h <= 580.0,
         "{give:?}"
@@ -193,9 +222,17 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     assert_eq!(ui.app.dock.group.tabs.len(), 1);
 
     ui.resize(1280, 820);
+    // The previous handoff can be revoked before it reaches the model. Give
+    // the next one its own endpoint so it can never consume the wrong reply.
+    let next_model = Model::replies(&[ready, done]);
+    ui.app
+        .models
+        .connections
+        .push(next_model.connection.clone());
+    ui.app.choose_model(1);
     ui.app.repair_instruction_input = "/终端 检查工作树，列出修改的文件".into();
     ui.frame();
-    ui.click(Role::Button, "在新终端中交给 AI");
+    ui.click(Role::Button, "在新终端中交给易");
     wait(&mut ui, Terminal::at_prompt);
     let tab = ui.app.dock.group.selected().unwrap();
     assert!(tab.editing);
@@ -205,10 +242,12 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     assert_eq!(ui.app.tasks.len(), 3);
     assert!(ui.app.repair_instruction_input.is_empty());
     preview(&mut ui, "yi-goal");
-    ui.click(Role::Button, "选择终端智能体");
-    ui.click(Role::MenuItem, "本地演示");
+    let old_count = model.requests.lock().unwrap().len();
+
     ui.click(Role::Button, "开始接力");
     wait(&mut ui, |t| matches!(t.control(), Control::Finished(_)));
+    assert_eq!(model.requests.lock().unwrap().len(), old_count);
+    assert_eq!(next_model.requests.lock().unwrap().len(), 2);
     assert!(
         terminal(&ui)
             .screen()
@@ -235,7 +274,6 @@ fn approving_one_step_transfers_the_next_input_to_the_user() {
     wait(&mut ui, Terminal::at_prompt);
     let pid = terminal(&ui).process().clone();
     let tab = ui.app.dock.group.selected_mut().unwrap();
-    tab.provider = cpui_agent_app::terminal::Provider::Demo;
     let command = if cfg!(windows) {
         "$null = Read-Host 'Verification code'; Write-Output 'input-received'"
     } else {
@@ -254,7 +292,7 @@ fn approving_one_step_transfers_the_next_input_to_the_user() {
     ui.click(Role::Button, "仅批准这一步");
     wait(&mut ui, |t| t.control() == &Control::Sensitive);
     ui.frame();
-    ui.get(Role::Button, "继续交给 AI");
+    ui.get(Role::Button, "继续交给易");
     preview(&mut ui, "yi-your-turn");
     ui.type_text("demo-code");
     ui.key(Key::Enter);
