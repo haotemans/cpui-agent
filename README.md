@@ -31,18 +31,21 @@ CPUI is the required foundation of the desktop application, not merely its name 
 
 ## Quick start
 
-```bash
-# Run the full test suite (unit, Git worktree, tools, orchestrator, and headless CPUI UI tests)
-cargo test --workspace
+Build and test only in the cloud. For local debugging on Windows, use PowerShell and an authenticated GitHub CLI (`gh`) to download the **Build Windows EXE** artifact for the checked-out commit. The demo also needs Git and Python on `PATH`.
 
-# Run Clippy checks across all crates and test targets
-cargo clippy --workspace --all-targets
+```powershell
+$sha = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw "Run this from the repository root" }
+$runId = gh run list --workflow build-windows.yml --commit $sha --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'
+if ($LASTEXITCODE -ne 0 -or !$runId) { throw "No successful Windows build found for $sha" }
 
-# Launch the CPUI desktop application
-cargo run -p cpui-agent-app
-
-# Launch and immediately start the scripted Worker/Reviewer demo MVP
-cargo run -p cpui-agent-app -- --demo
+$out = ".\dist\windows-$runId"
+if (Test-Path $out) { throw "Choose a fresh folder to avoid overwriting $out" }
+.\tools\download-windows-exe.ps1 -RunId $runId -OutDir $out
+if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+cpui-agent\.exe$' -Quiet)) {
+    throw "Missing executable checksum"
+}
+& "$out\cpui-agent.exe" --demo --data-dir ".\dist\demo-$runId"
 ```
 
 Optional CLI flags:
@@ -73,10 +76,10 @@ cpui-agent/
 
 ## Cloud Windows `.exe` build & download
 
-Standalone Windows x64 GUI executables (`cpui-agent.exe`, `windows_subsystem = "windows"`, stripped release profile) can be downloaded from GitHub Releases or GitHub Actions (`windows-latest` via `.github/workflows/build-windows.yml`), or cross-compiled on Linux via `tools/build-windows-cross.sh`.
+GitHub Actions builds the Windows x64 GUI executable on `windows-latest` via `.github/workflows/build-windows.yml`. An authorized Linux cloud runner can also cross-compile it with `tools/build-windows-cross.sh`. For debugging a particular commit, follow the [quick start](#quick-start) to avoid the download scripts' automatic fallback to an older release.
 
 - **Browser (Releases):** Open **Releases → latest `v*` release** and download `cpui-agent.exe` or `cpui-agent-windows-x64.zip` (plus `SHA256SUMS.txt`).
-- **Browser (Actions):** Open **Actions → Build Windows EXE → latest green run → Artifacts → `cpui-agent-windows-x64`**.
+- **Browser (Actions):** Open **Actions → Build Windows EXE → successful run for your commit → Artifacts → `cpui-agent-windows-x64`**.
 - **PowerShell (Windows):**
   ```powershell
   # Downloads latest Actions artifact on main, or auto-falls back to latest Release
@@ -88,8 +91,6 @@ Standalone Windows x64 GUI executables (`cpui-agent.exe`, `windows_subsystem = "
 - **Bash (Linux / macOS / Git Bash):**
   ```bash
   ./tools/download-windows-exe.sh --release latest
-  # Or cross-compile on Linux with MinGW-w64:
-  ./tools/build-windows-cross.sh
   ```
 - **Tagged releases (`v*`):** Automatically publish a GitHub Release with `cpui-agent.exe`, `cpui-agent-windows-x64.zip`, and `SHA256SUMS.txt` when GitHub Actions runners are enabled.
 

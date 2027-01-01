@@ -2,12 +2,14 @@
 
 Utility scripts for building, downloading cloud artifacts, and verifying **CPUI Agent**.
 
+Run all compilation and build-dependent checks in the cloud. For local debugging, [download the build for your commit](../README.md#quick-start) and run the verified executable directly. Use a fresh output directory because the downloaders replace it.
+
 | Script | Platform | Purpose |
 | --- | --- | --- |
-| `build-windows-cross.sh` | Linux | Cross-compile standalone Windows x64 `cpui-agent.exe` (`x86_64-pc-windows-gnu`), package ZIP + `SHA256SUMS.txt` into `dist/windows/`, and verify GUI subsystem & zero MinGW DLL dependencies. |
+| `build-windows-cross.sh` | Linux cloud runner | Cross-compile standalone Windows x64 `cpui-agent.exe` (`x86_64-pc-windows-gnu`), package ZIP + `SHA256SUMS.txt` into `dist/windows/`, and verify GUI subsystem & zero MinGW DLL dependencies. |
 | `download-windows-exe.ps1` | Windows (PowerShell) | Download `cpui-agent.exe` from the latest successful `build-windows.yml` Actions run (or fall back automatically to the latest GitHub Release / pre-release) and verify `SHA256SUMS.txt`. |
 | `download-windows-exe.sh` | Linux / macOS / Git Bash | Bash equivalent of `download-windows-exe.ps1` using `gh`. |
-| `smoke-test-linux.sh` | Linux | Launch `./target/debug/cpui-agent` under `xvfb-run` for 3 seconds and verify clean startup (exit code `124`). |
+| `smoke-test-linux.sh` | Linux cloud runner | Launch `./target/debug/cpui-agent` under `xvfb-run` for 3 seconds and verify clean startup (exit code `124`). |
 
 ## Prerequisites
 
@@ -34,15 +36,22 @@ Utility scripts for building, downloading cloud artifacts, and verifying **CPUI 
 ### Linux / macOS / Git Bash
 
 ```bash
-# Cross-compile standalone Windows x64 cpui-agent.exe on Linux
-./tools/build-windows-cross.sh
+# Download a specific Actions build for local debugging
+./tools/download-windows-exe.sh --run-id 123456789 --out dist/windows-123456789
 
 # Download from latest Actions run or Release fallback
 ./tools/download-windows-exe.sh
 ./tools/download-windows-exe.sh --release v0.1.0-mvp
 ./tools/download-windows-exe.sh --branch feat/cpui-mvp
+```
 
-# Local Linux headless desktop launch smoke test
+### Linux cloud runner only
+
+```bash
+# Cross-compile standalone Windows x64 cpui-agent.exe
+./tools/build-windows-cross.sh
+
+# Headless desktop launch smoke test
 cargo build -p cpui-agent-app
 ./tools/smoke-test-linux.sh
 ```
