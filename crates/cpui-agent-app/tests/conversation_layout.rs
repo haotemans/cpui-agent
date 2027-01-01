@@ -264,7 +264,7 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     ui.click(Role::Button, "2 个文件有变更");
     assert!(ui.find(Role::Tab, "差异").is_some());
     preview(&mut ui, "yi-changes");
-    ui.click(Role::Button, "显示或隐藏差异和终端");
+    ui.click(Role::Button, "显示或隐藏差异和检查");
     ui.resize(860, 580);
     let send = ui.get(Role::Button, "发送追问").rect();
     assert!(send.x + send.w <= 860.0 && send.y + send.h <= 580.0);

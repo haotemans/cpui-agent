@@ -1,7 +1,7 @@
 //! A single, draggable title bar. The OS still has a localized title for task switching.
 use cpui::{Align, Appearance, IconName, Ui, t};
 
-use crate::app::{APPEARANCE_OPTIONS, CpuiAgentApp, DetailTab, ViewMode};
+use crate::app::{APPEARANCE_OPTIONS, CpuiAgentApp, ViewMode};
 use crate::brand;
 use crate::i18n::choices;
 
@@ -115,9 +115,7 @@ pub fn render(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .tooltip(t!("toggle-terminal"))
                     .clicked()
                 {
-                    app.inspector_open =
-                        !app.inspector_open || app.active_tab != DetailTab::Terminal;
-                    app.active_tab = DetailTab::Terminal;
+                    app.dock.toggle();
                 }
                 if ui
                     .button(t!("toggle-inspector"))
@@ -132,6 +130,7 @@ pub fn render(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .tooltip(t!("toggle-inspector"))
                     .clicked()
                 {
+                    app.dock.expanded = false;
                     app.inspector_open = !app.inspector_open;
                 }
             }

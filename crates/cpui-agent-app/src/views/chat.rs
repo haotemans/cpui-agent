@@ -4,6 +4,7 @@ use cpui_agent_runtime::NativeStance;
 
 use crate::app::{CpuiAgentApp, DetailTab, PendingToast, ViewMode, tinted};
 use crate::i18n;
+use crate::terminal::terminal_goal;
 use crate::views::{
     sidebar::{agent_name, render_status_badge},
     workspace::render_timeline,
@@ -243,13 +244,24 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 project_picker(app, ui, compact);
                 ui.spacer();
                 agent_picker(app, ui, compact);
-                let disabled =
-                    app.selected_project().is_none() || app.task_prompt_input.trim().is_empty();
+                let terminal = terminal_goal(&app.task_prompt_input).is_some();
+                let disabled = (app.selected_project().is_none() && !terminal)
+                    || app.task_prompt_input.trim().is_empty();
                 let send = ui
-                    .button(t!("chat-send"))
-                    .icon(IconName::ArrowUp)
+                    .button(if terminal {
+                        t!("term-chat")
+                    } else {
+                        t!("chat-send")
+                    })
+                    .icon(if terminal {
+                        IconName::Terminal
+                    } else {
+                        IconName::ArrowUp
+                    })
                     .icon_only()
-                    .tooltip(if app.selected_project().is_none() {
+                    .tooltip(if terminal {
+                        t!("term-chat")
+                    } else if app.selected_project().is_none() {
                         t!("chat-open-repo")
                     } else {
                         t!("chat-keyboard")
@@ -470,7 +482,9 @@ fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     ui.stack().fill().children(|ui| {
         // Appending live messages follows the bottom. Expanding old activity
         // must leave the disclosure and the reader's position in place.
-        let scroll = ui.scroll().fill().px(18).py(14);
+        // Reserve a gutter for the jump button when the terminal shortens
+        // the chat. The last visible line must still be readable.
+        let scroll = ui.scroll().fill().px(44).py(14);
         let scroll = if task.status.is_running() {
             scroll.stick_to_end()
         } else {
@@ -527,7 +541,8 @@ fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     .outline()
                     .tooltip(t!("chat-latest"))
                     .self_end()
-                    .justify_self_center()
+                    .justify_self_end()
+                    .mr(8)
                     .mb(6)
                     .clicked())
         {
@@ -811,13 +826,26 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                         .w_fill()
                         .muted()
                         .tooltip(&task.worker_adapter_id);
-                    if can_repair {
+                    let terminal = terminal_goal(&app.repair_instruction_input).is_some();
+                    if can_repair || terminal {
                         let empty = app.repair_instruction_input.trim().is_empty();
                         let send = ui
-                            .button(t!("request-repair"))
-                            .icon(IconName::ArrowUp)
+                            .button(if terminal {
+                                t!("term-chat")
+                            } else {
+                                t!("request-repair")
+                            })
+                            .icon(if terminal {
+                                IconName::Terminal
+                            } else {
+                                IconName::ArrowUp
+                            })
                             .icon_only()
-                            .tooltip(t!("chat-keyboard"))
+                            .tooltip(if terminal {
+                                t!("term-chat")
+                            } else {
+                                t!("chat-keyboard")
+                            })
                             .primary()
                             .disabled(empty)
                             .clicked();
@@ -897,6 +925,7 @@ fn task_actions(
                     .small()
                     .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.cancel_task(&task.id));
                 }
             } else {
@@ -907,6 +936,7 @@ fn task_actions(
                     .small()
                     .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.reject_task(&task.id));
                 }
                 if interrupted
@@ -927,6 +957,7 @@ fn task_actions(
                         .small()
                         .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.approve_and_merge(&task.id));
                 }
             }

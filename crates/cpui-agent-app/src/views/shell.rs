@@ -6,24 +6,45 @@ use crate::app::{CpuiAgentApp, SHELL_POLICY_OPTIONS, SHELL_SCOPE_OPTIONS, tinted
 use crate::i18n::choices;
 
 pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
-    let t = ui.theme();
-    let is_running = app.shell_running_id.is_some();
-    ui.column().fill().p(10).gap(8).children(|ui| {
+    let is_running = app.dock.group.commands.running_id.is_some();
+    ui.column().fill().px(14).pb(8).gap(6).children(|ui| {
+        let (cwd, scope_label) = app.resolved_shell_cwd();
+        let disabled = is_running || cwd.as_os_str().is_empty();
+        let path = cwd.display().to_string();
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            let scope_changed = ui
-                .select(&mut app.shell_scope, &choices(SHELL_SCOPE_OPTIONS))
-                .small()
+            if app.selected_task_id.is_some() {
+                if ui
+                    .select(
+                        &mut app.dock.group.commands.scope,
+                        &choices(SHELL_SCOPE_OPTIONS),
+                    )
+                    .small()
+                    .w(140)
+                    .tooltip(t!("scope"))
+                    .changed()
+                {
+                    app.dock.group.commands.pending_approval = None;
+                }
+            } else {
+                ui.icon(IconName::FolderOpen).size(14);
+            }
+            ui.text(&scope_label)
+                .text_sm()
+                .muted()
+                .truncate()
                 .w_fill()
-                .tooltip(t!("scope"))
-                .changed();
-            let policy_changed = ui
-                .select(&mut app.shell_policy, &choices(SHELL_POLICY_OPTIONS))
+                .tooltip(&path);
+            if ui
+                .select(
+                    &mut app.dock.group.commands.policy,
+                    &choices(SHELL_POLICY_OPTIONS),
+                )
                 .small()
-                .w_fill()
+                .w(145)
                 .tooltip(t!("shell-policy"))
-                .changed();
-            if scope_changed || policy_changed {
-                app.shell_pending_approval = None;
+                .changed()
+            {
+                app.dock.group.commands.pending_approval = None;
             }
             if ui
                 .button(t!("clear-blocks"))
@@ -32,73 +53,27 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .ghost()
                 .small()
                 .tooltip(t!("clear-blocks"))
-                .disabled(app.shell_blocks.is_empty() || is_running)
+                .disabled(app.dock.group.commands.blocks.is_empty() || is_running)
                 .clicked()
             {
-                app.shell_blocks.clear();
+                app.dock.group.commands.blocks.clear();
             }
         });
-        let (cwd, scope_label) = app.resolved_shell_cwd();
-        ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.icon(IconName::GitBranch)
-                .size(14)
-                .text_color(t.muted_foreground);
-            ui.text(&scope_label)
-                .text_sm()
-                .muted()
-                .truncate()
-                .w_fill()
-                .tooltip(&scope_label);
-        });
-        let path = cwd.display().to_string();
-        ui.text(&path)
-            .mono()
-            .text_sm()
-            .muted()
-            .w_fill()
-            .truncate()
-            .tooltip(&path);
-        ui.separator();
-
-        render_commands(app, ui);
-        render_approval(app, ui);
-        ui.row()
-            .w_fill()
-            .items_center()
-            .gap(4)
-            .flex_wrap()
-            .children(|ui| {
-                for command in ["git status", "git diff --stat"] {
-                    if ui
-                        .button(command)
-                        .small()
-                        .ghost()
-                        .disabled(is_running)
-                        .clicked()
-                    {
-                        app.run_shell_preset(command.to_owned());
-                    }
-                }
-                let check = app
-                    .selected_task()
-                    .map(|task| &task.check_command)
-                    .unwrap_or(&app.check_command_input);
-                if ui
-                    .button(t!("terminal-check"))
-                    .small()
-                    .ghost()
-                    .tooltip(check)
-                    .disabled(is_running || check.trim().is_empty())
-                    .clicked()
-                {
-                    app.run_shell_preset(check.clone());
-                }
-            });
-        ui.row().w_fill().items_center().gap(8).children(|ui| {
+        if app.dock.group.commands.pending_approval.is_some() {
+            render_approval(app, ui);
+        } else {
+            render_commands(app, ui);
+        }
+        ui.row().w_fill().items_center().gap(7).children(|ui| {
+            let t = ui.theme();
+            ui.icon(IconName::ChevronRight)
+                .size(15)
+                .text_color(t.accent);
             let submit = ui
-                .text_input(&mut app.shell_command_input)
+                .text_input(&mut app.dock.group.commands.command_input)
                 .mono()
                 .placeholder(t!("terminal-hint"))
+                .unframed()
                 .w_fill()
                 .submitted();
             if is_running {
@@ -111,16 +86,47 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 {
                     app.cancel_shell_command();
                 }
-            } else if ui
-                .button(t!("run-command"))
-                .icon(IconName::Play)
-                .primary()
-                .small()
-                .disabled(app.shell_command_input.trim().is_empty())
-                .clicked()
-                || submit
-            {
-                app.submit_shell_command(false);
+            } else {
+                let check = app
+                    .selected_task()
+                    .map(|task| &task.check_command)
+                    .unwrap_or(&app.check_command_input)
+                    .clone();
+                let quick = ui
+                    .button(t!("terminal-presets"))
+                    .icon(IconName::Zap)
+                    .icon_only()
+                    .tooltip(t!("terminal-presets"))
+                    .small()
+                    .ghost()
+                    .disabled(disabled)
+                    .response();
+                ui.dropdown_menu(&quick)
+                    .side(cpui::Side::Top)
+                    .children(|ui| {
+                        for command in ["git status", "git diff --stat"] {
+                            if ui.menu_item(command).clicked() {
+                                app.run_shell_preset(command.to_owned());
+                            }
+                        }
+                        if !check.trim().is_empty() && ui.menu_item(t!("terminal-check")).clicked()
+                        {
+                            app.run_shell_preset(check.clone());
+                        }
+                    });
+                let blocked = disabled || app.dock.group.commands.command_input.trim().is_empty();
+                let run = ui
+                    .button(t!("run-command"))
+                    .icon(IconName::Play)
+                    .icon_only()
+                    .tooltip(t!("run-command"))
+                    .small()
+                    .primary()
+                    .disabled(blocked)
+                    .clicked();
+                if !blocked && (submit || run) {
+                    app.submit_shell_command();
+                }
             }
         });
     });
@@ -128,35 +134,33 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
 fn render_approval(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    if let Some((blocked_cmd, reason, risk)) = app.shell_pending_approval.clone() {
+    if let Some((blocked_cmd, reason, risk, path, _)) =
+        app.dock.group.commands.pending_approval.clone()
+    {
         ui.column()
-            .w_fill()
-            .p(12)
-            .gap(8)
-            .bg(tinted(t.surface, t.warning, 0.12))
-            .border(1, t.warning)
-            .rounded_lg()
+            .fill()
+            .gap(4)
+            .px(8)
+            .bg(tinted(t.surface, t.warning, 0.08))
             .children(|ui| {
-                ui.alert(t!(
-                    "policy-warning",
-                    risk = guard_text(&risk),
-                    reason = guard_text(&reason),
-                    command = &blocked_cmd
-                ))
-                .warning();
-                ui.row().gap(8).items_center().children(|ui| {
-                    if ui
-                        .button(t!("approve-run"))
-                        .icon(IconName::Shield)
-                        .danger()
-                        .small()
-                        .clicked()
-                    {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.icon(IconName::Shield).size(14).text_color(t.warning);
+                    let info = format!(
+                        "{} · {} · {}",
+                        guard_text(&risk),
+                        guard_text(&reason),
+                        path.display()
+                    );
+                    ui.text(&info).text_sm().w_fill().truncate().tooltip(&info);
+                    if ui.button(t!("dismiss")).ghost().small().clicked() {
+                        app.dock.group.commands.pending_approval = None;
+                    }
+                    if ui.button(t!("approve-run")).danger().small().clicked() {
                         app.approve_pending_shell_command();
                     }
-                    if ui.button(t!("dismiss")).outline().small().clicked() {
-                        app.shell_pending_approval = None;
-                    }
+                });
+                ui.scroll().fill().children(|ui| {
+                    ui.text(&blocked_cmd).mono().text_sm().w_fill().selectable();
                 });
             });
     }
@@ -164,30 +168,26 @@ fn render_approval(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
 fn render_commands(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    if app.shell_blocks.is_empty() && app.shell_running_id.is_none() {
-        ui.column()
-            .fill()
-            .p(18)
-            .gap(8)
-            .items_center()
-            .justify_center()
-            .children(|ui| {
-                ui.icon(IconName::Terminal)
-                    .size(26)
-                    .text_color(t.muted_foreground);
-                ui.text(t!("terminal-ready")).font_medium();
-                ui.text(t!("terminal-empty-help"))
-                    .text_sm()
-                    .muted()
-                    .w_fill()
-                    .text_align(cpui::Align::Center);
-            });
+    if app.dock.group.commands.blocks.is_empty() && app.dock.group.commands.running_id.is_none() {
+        ui.column().fill().py(4).children(|ui| {
+            let (cwd, _) = app.resolved_shell_cwd();
+            ui.text(cwd.display())
+                .text_sm()
+                .mono()
+                .muted()
+                .w_fill()
+                .truncate();
+            ui.text(t!("terminal-guarded-help"))
+                .text_sm()
+                .muted()
+                .w_fill();
+        });
         return;
     }
     let mut inject_prompt = None;
     let mut inject_repair = None;
     ui.scroll().fill().gap(10).stick_to_end().children(|ui| {
-        for block in &app.shell_blocks {
+        for block in &app.dock.group.commands.blocks {
             let id = &block.id;
             ui.key(id.as_str(), |ui| {
                 ui.column().w_fill().gap(6).py(4).children(|ui| {
@@ -306,16 +306,16 @@ fn render_commands(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 ui.separator();
             });
         }
-        if let Some(run_id) = &app.shell_running_id {
+        if let Some(run_id) = &app.dock.group.commands.running_id {
             ui.key(run_id.as_str(), |ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.spinner().size(14);
-                    ui.text(format!("$ {}", app.shell_running_command))
+                    ui.text(format!("$ {}", app.dock.group.commands.running_command))
                         .mono()
                         .w_fill();
                 });
-                if !app.shell_running_output.is_empty() {
-                    ui.text(app.shell_running_output.join("\n"))
+                if !app.dock.group.commands.running_output.is_empty() {
+                    ui.text(app.dock.group.commands.running_output.join("\n"))
                         .mono()
                         .text_sm()
                         .w_fill()

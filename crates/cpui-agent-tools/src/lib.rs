@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod shell;
+pub mod terminal;
 
 pub use browser::{
     AiElementKind, AiElementRef, BrowserAccessPolicy, BrowserError, BrowserPage, HttpMethod,

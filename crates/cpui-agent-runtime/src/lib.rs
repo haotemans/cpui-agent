@@ -7,6 +7,7 @@ pub mod prompt;
 pub mod protocol;
 pub mod registry;
 pub mod scripted;
+pub mod terminal;
 
 pub use catalog::{
     AgentProbeStatus, AgentProfile, AgentProtocol, build_adapter_from_profile,

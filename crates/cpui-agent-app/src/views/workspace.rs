@@ -3,9 +3,33 @@ use cpui_agent_orchestrator::{TaskRecord, TimelineKind};
 
 use crate::app::{CpuiAgentApp, DETAIL_TABS, DetailTab, TimelineFilter};
 use crate::i18n::choices;
-use crate::views::{chat, patch, shell};
+use crate::views::{chat, patch, terminal};
 
 pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
+    app.sync_terminal_context();
+    if !app.dock.open {
+        render_upper(app, ui);
+        return;
+    }
+    if app.dock.expanded {
+        terminal::render(app, ui);
+        return;
+    }
+    let mut height = app.dock.height;
+    ui.column().fill().children(|ui| {
+        ui.resizable(&mut height)
+            .vertical()
+            .size_second()
+            .min(170)
+            .max(780)
+            .min_rest(315)
+            .first(|ui| render_upper(app, ui))
+            .second(|ui| terminal::render(app, ui));
+    });
+    app.dock.height = height;
+}
+
+fn render_upper(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     // Use the same snapshot in the conversation and its inspector for this frame.
     let task = app.selected_task().cloned();
     if !app.inspector_open {
@@ -37,10 +61,6 @@ fn render_inspector(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskR
                 ui.tabs(&mut app.active_tab, &choices(DETAIL_TABS)).line();
             });
         ui.separator();
-        if app.active_tab == DetailTab::Terminal {
-            shell::render_shell(app, ui);
-            return;
-        }
         let Some(task) = task else {
             let (icon, title, description) = match app.active_tab {
                 DetailTab::Checks => (IconName::SquareCheck, t!("checks"), t!("pane-checks-empty")),
@@ -68,7 +88,6 @@ fn render_inspector(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskR
             DetailTab::DiffReview => patch::render_diff_review(app, ui, task),
             DetailTab::Checks => render_checks(ui, task),
             DetailTab::Workspace => render_workspace_info(ui, task),
-            DetailTab::Terminal => unreachable!(),
         });
     });
 }

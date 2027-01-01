@@ -255,11 +255,12 @@ fn ui_parallel_sessions_selection() {
     harness.app.repair_instruction_input = "Only for task 2".into();
     harness.click(Role::Button, "Toggle terminal");
     assert!(harness.find(Role::Tab, "Terminal").is_some());
+    harness.click(Role::Tab, "Commands");
     let (worktree_two, _) = harness.app.resolved_shell_cwd();
-    harness.app.shell_command_input = "git push --force --dry-run origin main".into();
+    harness.app.dock.group.commands.command_input = "git push --force --dry-run origin main".into();
     harness.frame();
     harness.click(Role::Button, "Run Command");
-    assert!(harness.app.shell_pending_approval.is_some());
+    assert!(harness.app.dock.group.commands.pending_approval.is_some());
     let first = harness
         .app
         .tasks
@@ -269,8 +270,8 @@ fn ui_parallel_sessions_selection() {
     let open = format!("Open {} ({})", first.title, first.id);
     harness.click(Role::Button, &open);
     assert_eq!(harness.app.selected_task_id.as_deref(), Some("task-001"));
-    assert!(harness.app.shell_pending_approval.is_none());
-    assert!(harness.app.shell_blocks.is_empty());
+    assert!(harness.app.dock.group.commands.pending_approval.is_none());
+    assert!(harness.app.dock.group.commands.blocks.is_empty());
     assert!(harness.app.repair_instruction_input.is_empty());
     let (worktree_one, _) = harness.app.resolved_shell_cwd();
     assert_ne!(worktree_one, worktree_two);
@@ -409,7 +410,7 @@ fn ui_chat_composer_timeline_and_inspector_stay_in_sync() {
     let mut ui = make_harness(tmp.path().to_path_buf());
     // Open tools on demand, keeping the composer available in both layouts.
     assert!(ui.find(Role::Tab, "Diff").is_none());
-    ui.click(Role::Button, "Toggle changes and terminal");
+    ui.click(Role::Button, "Toggle changes and checks");
     let left = ui.get(Role::Button, "New chat").center().0;
     let center = ui.get(Role::MultilineTextInput, "Prompt").center().0;
     let right = ui.get(Role::Tab, "Diff").center().0;
@@ -423,10 +424,10 @@ fn ui_chat_composer_timeline_and_inspector_stay_in_sync() {
     ui.frame();
     ui.click(Role::Button, "Chat settings");
     assert!(ui.app.show_task_options);
-    ui.click(Role::Button, "Toggle changes and terminal");
+    ui.click(Role::Button, "Toggle changes and checks");
     assert!(ui.find(Role::Tab, "Diff").is_none());
     assert_eq!(ui.app.task_prompt_input, message);
-    ui.click(Role::Button, "Toggle changes and terminal");
+    ui.click(Role::Button, "Toggle changes and checks");
     ui.click(Role::Button, "Send message");
     wait_until(
         &mut ui,
@@ -591,7 +592,7 @@ fn ui_human_request_repair_steering_and_diff_filter() {
     );
 
     // Filter Diff Review to a single file.
-    harness.click(Role::Button, "Toggle changes and terminal");
+    harness.click(Role::Button, "Toggle changes and checks");
     harness.click(Role::Tab, "Diff");
     let pricing_btn_name = harness
         .all(Role::Button)
@@ -760,8 +761,9 @@ fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
     harness.click(Role::Button, "Init Demo Repo");
     harness.click(Role::Button, "Toggle terminal");
     assert!(harness.find(Role::Tab, "Terminal").is_some());
+    harness.click(Role::Tab, "Commands");
 
-    harness.app.shell_command_input = "echo shell-ui-verified".to_string();
+    harness.app.dock.group.commands.command_input = "echo shell-ui-verified".to_string();
     harness.frame();
     let run = harness.get(Role::Button, "Run Command").rect();
     assert!(
@@ -770,7 +772,8 @@ fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
     );
     harness.click(Role::Button, "Run Command");
     assert!(
-        harness.app.shell_running_id.is_some() || !harness.app.shell_blocks.is_empty(),
+        harness.app.dock.group.commands.running_id.is_some()
+            || !harness.app.dock.group.commands.blocks.is_empty(),
         "Run Command did not submit the input at {run:?}"
     );
 
@@ -778,17 +781,22 @@ fn ui_ai_shell_runs_command_blocks_risky_and_sends_context_to_prompt() {
         &mut harness,
         Duration::from_secs(10),
         "cmd-001 completed",
-        |h| h.app.shell_blocks.len() == 1 && h.app.shell_running_id.is_none(),
+        |h| {
+            h.app.dock.group.commands.blocks.len() == 1
+                && h.app.dock.group.commands.running_id.is_none()
+        },
     );
 
     // Risky command must trigger policy guard instead of executing.
-    harness.app.shell_command_input = "git push --force origin main".to_string();
+    harness.app.dock.group.commands.command_input = "git push --force origin main".to_string();
     harness.frame();
     harness.click(Role::Button, "Run Command");
-    assert!(harness.app.shell_pending_approval.is_some());
+    assert!(harness.app.dock.group.commands.pending_approval.is_some());
     assert!(harness.find(Role::Button, "Approve & Run").is_some());
-    assert_eq!(harness.app.shell_blocks.len(), 1);
+    assert_eq!(harness.app.dock.group.commands.blocks.len(), 1);
 
+    harness.click(Role::Button, "Dismiss");
+    assert!(harness.app.dock.group.commands.pending_approval.is_none());
     // Inject structured block into task prompt.
     harness.click(Role::Button, "Prompt cmd-001");
     assert!(

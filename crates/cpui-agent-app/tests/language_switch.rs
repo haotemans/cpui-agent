@@ -73,11 +73,12 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.click(Role::RadioButton, "会话");
     ui.click(Role::Button, "显示或隐藏终端");
     assert!(ui.find(Role::Tab, "终端").is_some());
-    ui.app.shell_command_input = "git push --force --dry-run origin main".into();
+    ui.click(Role::Tab, "命令");
+    ui.app.dock.group.commands.command_input = "git push --force --dry-run origin main".into();
     ui.frame();
     ui.click(Role::Button, "运行命令");
     assert!(ui.find(Role::Button, "批准并运行").is_some());
-    assert!(ui.app.shell_pending_approval.is_some());
+    assert!(ui.app.dock.group.commands.pending_approval.is_some());
     ui.click(Role::Button, "English");
     assert_eq!(brand::title(), "Yi");
     assert_no_repeated_brand(&ui);
@@ -87,12 +88,19 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         "Enter a local Git repository path first."
     );
     assert_eq!(
-        ui.app.shell_pending_approval.as_ref().unwrap().0,
+        ui.app
+            .dock
+            .group
+            .commands
+            .pending_approval
+            .as_ref()
+            .unwrap()
+            .0,
         "git push --force --dry-run origin main"
     );
-    assert!(ui.app.shell_blocks.is_empty());
+    assert!(ui.app.dock.group.commands.blocks.is_empty());
     ui.click(Role::Button, "Dismiss");
-    assert!(ui.app.shell_pending_approval.is_none());
+    assert!(ui.app.dock.group.commands.pending_approval.is_none());
     assert!(ui.app.task_title_input.is_empty());
     assert!(ui.app.task_prompt_input.is_empty());
     assert_eq!(store.load().unwrap().settings.language, UiLanguage::English);
@@ -162,7 +170,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
             .detail
             .contains("applying targeted repair from feedback")
     }));
-    ui.click(Role::Button, "显示或隐藏差异和终端");
+    ui.click(Role::Button, "显示或隐藏差异和检查");
     ui.click(Role::Tab, "检查");
     assert!(
         ui.all(Role::Label)

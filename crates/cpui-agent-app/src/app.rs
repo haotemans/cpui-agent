@@ -31,6 +31,7 @@ use cpui_agent_workspace::{
 };
 
 use crate::i18n;
+use crate::terminal::{Context as TerminalContext, Dock, Provider};
 use crate::{brand, views};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,15 +62,13 @@ pub enum TimelineFilter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
-    Terminal,
     DiffReview,
     Checks,
     Workspace,
 }
 
-pub const DETAIL_TABS: [(DetailTab, &str); 4] = [
+pub const DETAIL_TABS: [(DetailTab, &str); 3] = [
     (DetailTab::DiffReview, "pane-diff"),
-    (DetailTab::Terminal, "pane-shell"),
     (DetailTab::Checks, "checks"),
     (DetailTab::Workspace, "pane-info"),
 ];
@@ -210,7 +209,7 @@ pub struct CpuiAgentApp {
     event_rx: Receiver<OrchestratorEvent>,
     workbench_tx: Sender<WorkbenchEvent>,
     workbench_rx: Receiver<WorkbenchEvent>,
-    wake_cb: Option<WakeCallback>,
+    pub(crate) wake_cb: Option<WakeCallback>,
     window_initialized: bool,
 
     pub projects: Vec<PersistedProject>,
@@ -252,16 +251,8 @@ pub struct CpuiAgentApp {
     pub custom_agent_stdin: bool,
 
     // AI Shell state
-    pub shell_scope: ShellScope,
-    pub shell_policy: ShellPolicyMode,
-    pub shell_command_input: String,
-    pub shell_blocks: Vec<ShellBlock>,
+    pub dock: Dock,
     pub shell_next_seq: u64,
-    pub shell_running_id: Option<String>,
-    pub shell_running_command: String,
-    pub shell_running_output: Vec<String>,
-    shell_cancel_flag: Option<Arc<AtomicBool>>,
-    pub shell_pending_approval: Option<(String, String, String)>,
 
     // AI Browser state
     pub browser_url_input: String,
@@ -427,16 +418,8 @@ impl CpuiAgentApp {
             custom_agent_capability: ModelCapabilityTier::Frontier,
             custom_agent_model_hint: "astra".to_string(),
             custom_agent_stdin: false,
-            shell_scope: ShellScope::SelectedWorktree,
-            shell_policy: ShellPolicyMode::WorkspaceScoped,
-            shell_command_input: String::new(),
-            shell_blocks: Vec::new(),
+            dock: Dock::default(),
             shell_next_seq: 1,
-            shell_running_id: None,
-            shell_running_command: String::new(),
-            shell_running_output: Vec::new(),
-            shell_cancel_flag: None,
-            shell_pending_approval: None,
             browser_url_input: "http://127.0.0.1:3000".to_string(),
             browser_method: HttpMethod::Get,
             browser_post_body: String::new(),
@@ -548,7 +531,7 @@ impl CpuiAgentApp {
                 "scripted-mvp".to_owned()
             };
         (self.selected_project_id, self.selected_worker_adapter) = next;
-        self.shell_pending_approval = None;
+        self.dock.group.commands.pending_approval = None;
     }
 
     pub fn new_agent_chat(&mut self, worker: &str) {
@@ -573,7 +556,7 @@ impl CpuiAgentApp {
                 .and_then(|id| self.repair_drafts.remove(id))
                 .unwrap_or_default();
             // An approval must never be carried over to a different worktree.
-            self.shell_pending_approval = None;
+            self.dock.group.commands.pending_approval = None;
             self.selected_task_id = next;
             self.jump_to_latest = true;
         }
@@ -624,6 +607,12 @@ impl CpuiAgentApp {
         let prompt = self.task_prompt_input.trim();
         if prompt.is_empty() {
             self.inline_error = Some(t!("prompt-empty"));
+            return;
+        }
+        if let Some(goal) = crate::terminal::terminal_goal(prompt) {
+            if self.prepare_terminal_goal(goal.to_owned()) {
+                self.task_prompt_input.clear();
+            }
             return;
         }
         if self.task_title_input.trim().is_empty() {
@@ -868,63 +857,128 @@ impl CpuiAgentApp {
 
     // ---- AI Shell ----
 
-    pub fn resolved_shell_cwd(&self) -> (PathBuf, String) {
-        if self.shell_scope == ShellScope::SelectedWorktree
-            && let Some(task) = self.selected_task()
-            && let Some(wt) = &task.worktree
-            && wt.worktree_path.exists()
-        {
-            return (
-                wt.worktree_path.clone(),
-                t!("cwd-worktree", id = &task.id, branch = &wt.branch_name).to_string(),
-            );
-        }
-        if let Some(proj) = self.selected_project() {
-            let p = PathBuf::from(&proj.path);
-            if p.exists() {
-                return (
-                    p,
-                    t!("cwd-project", name = &proj.name, branch = &proj.base_branch).to_string(),
-                );
-            }
-        }
-        (self.data_dir.clone(), t!("cwd-data").to_string())
+    pub(crate) fn sync_terminal_context(&mut self) {
+        let key = if let Some(id) = self.selected_task_id.as_ref() {
+            TerminalContext::Chat(id.clone())
+        } else {
+            TerminalContext::Draft(
+                self.selected_project_id.clone(),
+                self.selected_worker_adapter.clone(),
+            )
+        };
+        self.dock.sync(key);
     }
 
-    pub fn submit_shell_command(&mut self, bypass_policy: bool) {
-        let command = self.shell_command_input.trim().to_string();
-        if command.is_empty() || self.shell_running_id.is_some() {
+    pub fn shell_target(&self, scope: ShellScope) -> Option<(PathBuf, String)> {
+        if scope == ShellScope::SelectedWorktree && self.selected_task_id.is_some() {
+            let task = self.selected_task()?;
+            let wt = task.worktree.as_ref()?;
+            return wt.worktree_path.is_dir().then(|| {
+                (
+                    wt.worktree_path.clone(),
+                    t!("cwd-worktree", id = &task.id, branch = &wt.branch_name).to_string(),
+                )
+            });
+        }
+        if let Some(proj) = self.selected_project() {
+            let path = PathBuf::from(&proj.path);
+            return path.is_dir().then(|| {
+                (
+                    path,
+                    t!("cwd-project", name = &proj.name, branch = &proj.base_branch).to_string(),
+                )
+            });
+        }
+        if self.selected_task_id.is_some() || self.selected_project_id.is_some() {
+            return None;
+        }
+        std::env::home_dir()
+            .filter(|path| path.is_dir())
+            .map(|path| (path, t!("terminal-home").to_string()))
+    }
+
+    fn prepare_terminal_goal(&mut self, goal: String) -> bool {
+        let reason = if goal.len() > 4096 {
+            t!("term-goal-long")
+        } else if self.open_terminal(
+            ShellScope::SelectedWorktree,
+            Some(goal.replace(['\n', '\r'], " ")),
+        ) {
+            return true;
+        } else {
+            t!("terminal-unavailable")
+        };
+        self.pending_toasts.push(PendingToast {
+            message: reason.to_string(),
+            is_error: true,
+        });
+        false
+    }
+
+    pub fn open_terminal(&mut self, scope: ShellScope, goal: Option<String>) -> bool {
+        self.sync_terminal_context();
+        let Some((path, _)) = self.shell_target(scope) else {
+            return false;
+        };
+        let provider = if self.selected_worker_adapter == "claude" {
+            Provider::Claude
+        } else {
+            Provider::Codex
+        };
+        let wake = self.wake_cb.clone().unwrap_or_else(|| Arc::new(|| {}));
+        self.dock.open = true;
+        self.dock.group.open(path, provider, wake, goal);
+        true
+    }
+
+    pub fn resolved_shell_cwd(&self) -> (PathBuf, String) {
+        self.shell_target(self.dock.group.commands.scope)
+            .unwrap_or_else(|| (PathBuf::new(), t!("terminal-unavailable").to_string()))
+    }
+
+    pub fn submit_shell_command(&mut self) {
+        let command = self.dock.group.commands.command_input.trim().to_string();
+        if command.is_empty() || self.dock.group.commands.running_id.is_some() {
             return;
         }
-        self.execute_shell_string(command, bypass_policy);
+        self.execute_shell_string(command, false);
     }
 
     pub fn run_shell_preset(&mut self, command: String) {
-        if self.shell_running_id.is_some() {
+        if self.dock.group.commands.running_id.is_some() {
             return;
         }
-        self.shell_command_input = command.clone();
+        self.dock.group.commands.command_input = command.clone();
         self.execute_shell_string(command, false);
     }
 
     fn execute_shell_string(&mut self, command: String, bypass_policy: bool) {
+        let Some((cwd, scope_label)) = self.shell_target(self.dock.group.commands.scope) else {
+            self.dock.group.commands.pending_approval = None;
+            return;
+        };
         if !bypass_policy
             && let ShellGuardDecision::RequireApproval { reason, risk_level } =
-                evaluate_shell_policy(&command, self.shell_policy)
+                evaluate_shell_policy(&command, self.dock.group.commands.policy)
         {
-            self.shell_pending_approval = Some((command, reason, risk_level));
+            self.dock.group.commands.pending_approval = Some((
+                command,
+                reason,
+                risk_level,
+                cwd,
+                self.dock.group.commands.policy,
+            ));
             return;
         }
-        self.shell_pending_approval = None;
+        self.dock.group.commands.pending_approval = None;
 
         let block_id = format!("cmd-{:03}", self.shell_next_seq);
         self.shell_next_seq += 1;
-        let (cwd, scope_label) = self.resolved_shell_cwd();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        self.shell_cancel_flag = Some(Arc::clone(&cancel_flag));
-        self.shell_running_id = Some(block_id.clone());
-        self.shell_running_command = command.clone();
-        self.shell_running_output.clear();
+        self.dock.group.commands.cancel_flag = Some(Arc::clone(&cancel_flag));
+        self.dock.group.commands.running_id = Some(block_id.clone());
+        self.dock.group.commands.running_command = command.clone();
+        self.dock.group.commands.running_output.clear();
 
         let tx = self.workbench_tx.clone();
         let wake = self.wake_cb.clone();
@@ -958,14 +1012,19 @@ impl CpuiAgentApp {
     }
 
     pub fn approve_pending_shell_command(&mut self) {
-        if let Some((cmd, _, _)) = self.shell_pending_approval.take() {
-            self.shell_command_input = cmd.clone();
+        if let Some((cmd, _, _, approved_path, policy)) =
+            self.dock.group.commands.pending_approval.take()
+            && self.dock.group.commands.running_id.is_none()
+            && self.dock.group.commands.policy == policy
+            && self.resolved_shell_cwd().0 == approved_path
+        {
+            self.dock.group.commands.command_input = cmd.clone();
             self.execute_shell_string(cmd, true);
         }
     }
 
     pub fn cancel_shell_command(&mut self) {
-        if let Some(flag) = &self.shell_cancel_flag {
+        if let Some(flag) = &self.dock.group.commands.cancel_flag {
             flag.store(true, Ordering::Release);
         }
     }
@@ -1397,6 +1456,14 @@ impl CpuiAgentApp {
         if instructions.is_empty() {
             return;
         }
+        if let Some(goal) = crate::terminal::terminal_goal(&instructions) {
+            if self.selected_task_id.as_deref() == Some(task_id)
+                && self.prepare_terminal_goal(goal.to_owned())
+            {
+                self.repair_instruction_input.clear();
+            }
+            return;
+        }
         match self.orchestrator.request_repair(task_id, instructions) {
             Ok(()) => {
                 self.repair_instruction_input.clear();
@@ -1548,25 +1615,25 @@ impl CpuiAgentApp {
                     line,
                     is_stderr,
                 } => {
-                    if self.shell_running_id.as_deref() == Some(block_id.as_str())
-                        && self.shell_running_output.len() < 200
+                    if let Some(commands) = self.dock.commands_for(&block_id)
+                        && commands.running_output.len() < 200
                     {
-                        if is_stderr {
-                            self.shell_running_output.push(format!("[stderr] {line}"));
+                        let line = cpui_agent_tools::redact_secrets(&line).0;
+                        commands.running_output.push(if is_stderr {
+                            format!("[stderr] {line}")
                         } else {
-                            self.shell_running_output.push(line);
-                        }
+                            line
+                        });
                     }
                 }
                 WorkbenchEvent::ShellFinished { block } => {
-                    let block = *block;
-                    if self.shell_running_id.as_deref() == Some(block.id.as_str()) {
-                        self.shell_running_id = None;
-                        self.shell_running_command.clear();
-                        self.shell_running_output.clear();
-                        self.shell_cancel_flag = None;
+                    if let Some(commands) = self.dock.commands_for(&block.id) {
+                        commands.running_id = None;
+                        commands.running_command.clear();
+                        commands.running_output.clear();
+                        commands.cancel_flag = None;
+                        commands.blocks.push(*block);
                     }
-                    self.shell_blocks.push(block);
                 }
                 WorkbenchEvent::BrowserLoaded {
                     result,
@@ -1662,6 +1729,7 @@ impl App for CpuiAgentApp {
             top: 92.0,
             ..cpui::Edges::default()
         });
+        self.sync_terminal_context();
         self.drain_events(ui);
         if let Some([path]) = ui.file_dialog_result("choose-repo")
             && !self.opening_project
@@ -1673,6 +1741,7 @@ impl App for CpuiAgentApp {
         let t = ui.theme();
         ui.column().fill().bg(t.background).children(|ui| {
             views::titlebar::render(self, ui);
+            self.dock.poll(self.view_mode == ViewMode::SessionDetail);
 
             if self.sidebar_visible(ui.window_size().0) {
                 let mut sidebar_w = self.sidebar_width;
