@@ -70,7 +70,6 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
         ready,
         done,
         ready,
-        ready,
         done,
     ]);
     ui.app.models.connections.push(model.connection.clone());
@@ -223,6 +222,14 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     assert_eq!(ui.app.dock.group.tabs.len(), 1);
 
     ui.resize(1280, 820);
+    // The previous handoff can be revoked before it reaches the model. Give
+    // the next one its own endpoint so it can never consume the wrong reply.
+    let next_model = Model::replies(&[ready, done]);
+    ui.app
+        .models
+        .connections
+        .push(next_model.connection.clone());
+    ui.app.choose_model(1);
     ui.app.repair_instruction_input = "/终端 检查工作树，列出修改的文件".into();
     ui.frame();
     ui.click(Role::Button, "在新终端中交给易");
@@ -235,9 +242,12 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     assert_eq!(ui.app.tasks.len(), 3);
     assert!(ui.app.repair_instruction_input.is_empty());
     preview(&mut ui, "yi-goal");
+    let old_count = model.requests.lock().unwrap().len();
 
     ui.click(Role::Button, "开始接力");
     wait(&mut ui, |t| matches!(t.control(), Control::Finished(_)));
+    assert_eq!(model.requests.lock().unwrap().len(), old_count);
+    assert_eq!(next_model.requests.lock().unwrap().len(), 2);
     assert!(
         terminal(&ui)
             .screen()

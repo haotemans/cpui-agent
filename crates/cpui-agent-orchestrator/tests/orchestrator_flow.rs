@@ -668,3 +668,44 @@ fn archived_agent_ids_are_rejected_before_any_worktree_or_model_activity() {
     }
     assert!(orch.list_tasks().is_empty());
 }
+
+#[test]
+fn changing_connection_never_reroutes_a_submitted_message() {
+    let tmp = tempdir().unwrap();
+    let fixture = DemoRepoFixture::create_or_reset(&tmp.path().join("real")).unwrap();
+    let (orch, _rx) = make_orchestrator(
+        tmp.path().join("wt"),
+        tmp.path().join("workspace.json"),
+        Duration::ZERO,
+        1,
+    );
+    let first = Model::replies(&["First answer"]);
+    let second = Model::replies(&["Second answer"]);
+    let choose = |service: &Model| {
+        orch.sync_native_agent(
+            &NativeAgentConfig {
+                connection: service.connection.clone(),
+                custom_notes: String::new(),
+            },
+            Default::default(),
+        )
+    };
+    choose(&first);
+    let id = orch.start_task(native_request(fixture.repo_path)).unwrap();
+    choose(&second);
+    wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        *s == TaskStatus::AwaitingReply
+    });
+    assert_eq!(first.requests.lock().unwrap().len(), 1);
+    assert!(second.requests.lock().unwrap().is_empty());
+    orch.request_repair(&id, "Continue on the newly selected model".into())
+        .unwrap();
+    choose(&first);
+    wait_for_status(&orch, &id, Duration::from_secs(15), |s| {
+        *s == TaskStatus::AwaitingReply
+    });
+    assert_eq!(first.requests.lock().unwrap().len(), 1);
+    let requests = second.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["body"].to_string().contains("First answer"));
+}
