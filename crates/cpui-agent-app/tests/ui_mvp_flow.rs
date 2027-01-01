@@ -111,6 +111,24 @@ fn ui_full_mvp_demo_flow_approve_and_merge() {
         "expected pricing.py in Diff Review view"
     );
 
+    harness.click(Role::Button, "Show raw diff");
+    assert!(harness.app.raw_diff);
+    let diff = harness
+        .app
+        .selected_task()
+        .unwrap()
+        .diff
+        .unified_diff
+        .as_str();
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|el| el.name() == Some(diff))
+    );
+    harness.click(Role::Button, "Show code view");
+    assert!(!harness.app.raw_diff);
+
     // Switch to Checks tab and confirm both Attempt #1 and Attempt #2 evidence appear.
     harness.click(Role::Tab, "Checks");
     let labels: Vec<String> = harness
@@ -250,6 +268,46 @@ fn ui_parallel_sessions_selection() {
     assert_eq!(harness.app.selected_task_id.as_deref(), Some("task-002"));
     assert_eq!(harness.app.repair_instruction_input, "Only for task 2");
     assert_eq!(harness.app.resolved_shell_cwd().0, worktree_two);
+}
+
+#[test]
+fn ui_open_project_and_send_with_keyboard() {
+    let tmp = tempdir().unwrap();
+    let mut ui = make_harness(tmp.path().to_path_buf());
+    let fixture =
+        cpui_agent_workspace::DemoRepoFixture::create_or_reset(&tmp.path().join("pricing"))
+            .unwrap();
+    ui.app.repo_path_input = fixture.repo_path.display().to_string();
+    ui.frame();
+    ui.click(Role::Button, "Open Repo");
+    wait_until(
+        &mut ui,
+        Duration::from_secs(10),
+        "repository selected",
+        |h| h.app.selected_project().is_some(),
+    );
+    assert_eq!(ui.app.selected_project().unwrap().name, "pricing");
+    ui.click(Role::MultilineTextInput, "Prompt");
+    ui.type_text("Apply a discount cap");
+    ui.key(cpui::Key::Enter);
+    ui.type_text("Add tests");
+    assert!(ui.app.tasks.is_empty());
+    ui.shortcut(cpui::Shortcut::command(cpui::Key::Enter));
+    wait_until(
+        &mut ui,
+        Duration::from_secs(15),
+        "keyboard-submitted task reviewed",
+        |h| {
+            h.app
+                .selected_task()
+                .is_some_and(|task| task.status == TaskStatus::AwaitingApproval)
+        },
+    );
+    let task = ui.app.selected_task().unwrap();
+    assert_eq!(task.title, "Apply a discount cap");
+    assert_eq!(task.prompt, "Apply a discount cap\nAdd tests");
+    assert_eq!(ui.app.tasks.len(), 1);
+    assert!(ui.app.task_prompt_input.is_empty());
 }
 
 #[test]

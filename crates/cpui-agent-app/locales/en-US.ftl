@@ -387,7 +387,7 @@ new-project-chat = Start a chat in { $name }
 start-with-repo = Open a Git repository to get started.
 intro-title = What would you like to build?
 intro-subtitle = Describe a change and review the result in its own Git worktree.
-intro-no-project = Open a project on the left, or explore a demo first.
+intro-no-project = Choose a Git project or try a demo below.
 chat-draft = Describe a task, including any constraints…
 chat-user = You
 chat-settings = Task settings
@@ -402,7 +402,6 @@ chat-draft-followup = Draft feedback while the agents work…
 chat-repair-later = Send after review
 chat-idle = Waiting for the agent…
 chat-attempt = Round { $attempt }
-chat-no-branch = No project selected
 chat-assignee = Worker agent
 pane-diff = Diff
 pane-shell = Terminal
@@ -420,3 +419,28 @@ terminal-attach = Add { $id } to draft
 terminal-attach-repair = Use { $id } in feedback
 open-settings = Configure agents
 prompt-empty = Write a task description first.
+
+## Built-in demo conversation
+
+demo-inspecting = Inspecting pricing.py and test_pricing.py for “{ $title }”.
+demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total. Ready to check.
+demo-repairing = Updating split_total to reject non-positive values of parts.
+demo-repaired = Updated split_total to raise ValueError when parts <= 0. Running checks again.
+demo-reviewing = Reviewing the changes in { $files } file(s) and the check results.
+demo-check-failed = { $error }. When parts <= 0, split_total should raise ValueError("parts must be positive").
+demo-scoped = Inspecting { $file } for “{ $title }”.
+demo-scoped-done = Implemented { $file } and added tests in { $tests }.
+demo-repair-file = Applying your feedback in { $file }.
+demo-repair-test = Added { $method } to { $file } in response to your feedback.
+demo-notes = The demo adapter is recording this task in .cpui-agent-task-notes.md. Source files stay unchanged.
+chat-retry = Starting round { $attempt } with the reviewer's feedback
+chat-demo-agent = Scripted demo
+chat-fast-agent = Fast demo
+chat-open-repo = Choose project
+chat-keyboard = Ctrl+Enter to send
+diff-source = Show raw diff
+diff-rendered = Show code view
+diff-copy = Copy patch
+check-copy = Copy check output for round { $attempt }
+chat-check-result = { $count } tests passed
+diff-file-all = All

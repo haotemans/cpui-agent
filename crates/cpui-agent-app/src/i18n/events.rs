@@ -151,6 +151,91 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     .to_string()
 }
 
+// The demo adapters emit fixed English narration. Localize only their known lines here.
+// Full timeline entries, external agents' output, and the user's own text are left intact.
+pub fn chat_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
+    let adapter = match entry.kind {
+        TimelineKind::WorkerMessage => &task.worker_adapter_id,
+        TimelineKind::ReviewerMessage | TimelineKind::ReviewVerdict => &task.reviewer_adapter_id,
+        _ => return timeline_detail(task, entry),
+    };
+    if !matches!(adapter.as_str(), "scripted-mvp" | "scripted-fast") {
+        return timeline_detail(task, entry);
+    }
+    let detail = entry.detail.as_str();
+    let attempt = entry.attempt;
+    let message = if detail
+        == format!(
+            "Starting attempt {attempt} for \"{}\". Inspecting pricing.py and test_pricing.py.",
+            task.title
+        ) {
+        t!("demo-inspecting", title = &task.title)
+    } else if detail
+        == "Implemented max_discount_cents cap in pricing.py and added unit tests for discount cap and split_total validation. Ready to run verification checks."
+    {
+        t!("demo-implemented")
+    } else if detail
+        == "Repaired split_total in pricing.py to raise ValueError when parts <= 0. Re-running checks."
+    {
+        t!("demo-repaired")
+    } else if let Some(files) = detail
+        .strip_prefix(&format!("Reviewing attempt {attempt} diff ("))
+        .and_then(|s| s.strip_suffix(" changed file(s)) and check evidence."))
+    {
+        t!("demo-reviewing", files = files)
+    } else if let Some((error, _)) = detail
+        .strip_prefix("Verification failed (exit ")
+        .and_then(|s| s.split_once("): "))
+        .and_then(|(_, s)| s.split_once("\nNext step: Check failed ("))
+        .filter(|_| detail.ends_with(PRICING_REPAIR))
+    {
+        t!("demo-check-failed", error = error)
+    } else if detail.starts_with(&format!(
+        "Attempt {attempt} applying targeted repair from feedback: Check failed ("
+    )) && detail.ends_with(PRICING_REPAIR)
+    {
+        t!("demo-repairing")
+    } else if let Some(file) = detail
+        .strip_prefix(&format!(
+            "Starting attempt {attempt} for \"{}\" in isolated module `",
+            task.title
+        ))
+        .and_then(|s| s.strip_suffix("`."))
+    {
+        t!("demo-scoped", title = &task.title, file = file)
+    } else if let Some((file, tests)) = detail
+        .strip_prefix("Implemented `")
+        .and_then(|s| s.strip_suffix("`."))
+        .and_then(|s| s.split_once("` with unit tests in `"))
+    {
+        t!("demo-scoped-done", file = file, tests = tests)
+    } else if let Some((file, _)) = detail
+        .strip_prefix(&format!("Attempt {attempt} addressing human steering in `"))
+        .and_then(|s| s.split_once("`: "))
+    {
+        t!("demo-repair-file", file = file)
+    } else if let Some((method, file)) = detail
+        .strip_prefix(&format!(
+            "Applied human follow-up on attempt {attempt} and added `"
+        ))
+        .and_then(|s| s.strip_suffix("`."))
+        .and_then(|s| s.split_once("` to `"))
+    {
+        t!("demo-repair-test", method = method, file = file)
+    } else if detail
+        == format!(
+            "Non-demo repository detected. Updating .cpui-agent-task-notes.md for attempt {attempt} without altering source files."
+        )
+    {
+        t!("demo-notes")
+    } else {
+        return timeline_detail(task, entry);
+    };
+    message.to_string()
+}
+
+const PRICING_REPAIR: &str = "). Guard split_total in pricing.py to raise ValueError(\"parts must be positive\") when parts <= 0.";
+
 pub fn review_summary(task: &TaskRecord, summary: &str) -> String {
     if matches!(
         task.reviewer_adapter_id.as_str(),
@@ -160,6 +245,12 @@ pub fn review_summary(task: &TaskRecord, summary: &str) -> String {
         .and_then(|s| s.split_once(" changed file(s) with passing checks ("))
         && let Some((result, ms)) = rest.strip_suffix(" ms).").and_then(|s| s.rsplit_once(", "))
     {
+        let result = result
+            .strip_prefix("Ran ")
+            .and_then(|s| s.split_once(" tests in "))
+            .and_then(|(count, _)| count.parse::<usize>().ok())
+            .map(|count| t!("chat-check-result", count = count).to_string())
+            .unwrap_or_else(|| result.to_owned());
         return t!(
             "detail-scripted-approved",
             files = files,

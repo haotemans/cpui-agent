@@ -1,10 +1,9 @@
 use cpui::{IconName, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TimelineKind};
-use cpui_agent_workspace::FileChangeKind;
 
-use crate::app::{CpuiAgentApp, DETAIL_TABS, DetailTab, TimelineFilter, tinted};
+use crate::app::{CpuiAgentApp, DETAIL_TABS, DetailTab, TimelineFilter};
 use crate::i18n::choices;
-use crate::views::{chat, shell};
+use crate::views::{chat, patch, shell};
 
 pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     // Use the same snapshot in the conversation and its inspector for this frame.
@@ -66,7 +65,7 @@ fn render_inspector(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskR
             return;
         };
         ui.key(task.id.as_str(), |ui| match app.active_tab {
-            DetailTab::DiffReview => render_diff_review(app, ui, task),
+            DetailTab::DiffReview => patch::render_diff_review(app, ui, task),
             DetailTab::Checks => render_checks(ui, task),
             DetailTab::Workspace => render_workspace_info(ui, task),
             DetailTab::Terminal => unreachable!(),
@@ -192,148 +191,45 @@ pub(super) fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &Ta
     });
 }
 
-fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
-    let t = ui.theme();
-    ui.column().fill().gap(8).p(10).children(|ui| {
-        if task.diff.files.is_empty() {
-            ui.column()
-                .fill()
-                .items_center()
-                .justify_center()
-                .p(12)
-                .children(|ui| {
-                    ui.empty(t!("diff-empty"))
-                        .icon(IconName::FileDiff)
-                        .description(t!("diff-help"));
-                });
-            return;
-        }
-
-        let mut next_selection = app.selected_diff_file.clone();
-        ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text(t!("pane-files")).font_semibold().text_sm();
-            ui.text(task.diff.files.len()).text_sm().muted();
-            ui.spacer();
-            ui.text(format!("+{}", task.diff.total_additions))
-                .mono()
-                .text_sm()
-                .text_color(t.success);
-            ui.text(format!("−{}", task.diff.total_deletions))
-                .mono()
-                .text_sm()
-                .text_color(t.danger);
-            let all = ui.button(t!("all-files")).small();
-            let all = if next_selection.is_none() {
-                all.outline()
-            } else {
-                all.ghost()
-            };
-            if all.clicked() {
-                next_selection = None;
-            }
-        });
-        let rows = task.diff.files.len().min(4);
-        ui.scroll()
-            .w_fill()
-            .h((rows * 30) as f32)
-            .gap(4)
-            .children(|ui| {
-                for file in &task.diff.files {
-                    ui.key(file.path.as_str(), |ui| {
-                        let kind = match file.kind {
-                            FileChangeKind::Added => "A",
-                            FileChangeKind::Modified => "M",
-                            FileChangeKind::Deleted => "D",
-                            FileChangeKind::Renamed => "R",
-                        };
-                        let selected = next_selection.as_deref() == Some(file.path.as_str());
-                        let label = format!(
-                            "[{kind}] {}  +{} -{}",
-                            file.path, file.additions, file.deletions
-                        );
-                        let button = ui.button(label).w_fill().small().tooltip(&file.path);
-                        let button = if selected {
-                            button.primary()
-                        } else {
-                            button.ghost()
-                        };
-                        if button.clicked() {
-                            next_selection = Some(file.path.clone());
-                        }
-                    });
-                }
-            });
-        app.selected_diff_file = next_selection.clone();
-
-        let shown_diff = filter_unified_diff(&task.diff.unified_diff, next_selection.as_deref());
-
-        ui.key(("patch", next_selection.as_deref()), |ui| {
-            ui.scroll()
-                .fill()
-                .p(4)
-                .gap(1)
-                .bg(t.surface)
-                .border(1, t.border)
-                .rounded_md()
-                .children(|ui| {
-                    for (idx, line) in shown_diff.lines().enumerate() {
-                        let (bg, fg) = if line.starts_with("+++")
-                            || line.starts_with("---")
-                            || line.starts_with("diff ")
-                            || line.starts_with("index ")
-                        {
-                            (t.muted, t.muted_foreground)
-                        } else if line.starts_with("@@") {
-                            (tinted(t.surface, t.accent, 0.14), t.accent)
-                        } else if line.starts_with('+') {
-                            (tinted(t.surface, t.success, 0.14), t.foreground)
-                        } else if line.starts_with('-') {
-                            (tinted(t.surface, t.danger, 0.14), t.foreground)
-                        } else {
-                            (t.surface, t.foreground)
-                        };
-                        ui.key(idx, |ui| {
-                            ui.row().w_fill().px(8).py(1).bg(bg).children(|ui| {
-                                ui.text(if line.is_empty() { " " } else { line })
-                                    .w_fill()
-                                    .text_sm()
-                                    .mono()
-                                    .text_color(fg)
-                                    .selectable();
-                            });
-                        });
-                    }
-                });
-        });
-    });
+pub(super) fn code_width(ui: &Ui<'_>, text: &str) -> f32 {
+    let fonts = ui.font_system();
+    let font = cpui::Font::mono(12.0);
+    text.lines()
+        .map(|line| fonts.measure(font, line))
+        .fold(0.0, f32::max)
+        .ceil()
+        + 2.0
 }
 
-fn filter_unified_diff(unified_diff: &str, file_path: Option<&str>) -> String {
-    let Some(target) = file_path else {
-        return unified_diff.to_string();
-    };
-    let mut keep = false;
-    let mut out = Vec::new();
-    let suffix_a = format!(" a/{target} ");
-    let suffix_b = format!(" b/{target}");
-    for line in unified_diff.lines() {
-        if line.starts_with("diff --git ") {
-            keep = line.contains(&suffix_a) || line.ends_with(&suffix_b);
-        }
-        if keep {
-            out.push(line);
-        }
-    }
-    if out.is_empty() {
-        unified_diff.to_string()
-    } else {
-        out.join("\n")
-    }
+// Preserve newlines, indentation, long tokens and selection inside a two-axis scroller.
+pub(super) fn code_text(ui: &mut Ui<'_>, text: &str) {
+    let width = code_width(ui, text);
+    ui.text(text)
+        .w(width)
+        .mono()
+        .text_size(12)
+        .line_height(18)
+        .selectable();
+}
+
+pub(super) fn render_output(ui: &mut Ui<'_>, body: &str) {
+    let t = ui.theme();
+    let height = body.lines().count().clamp(1, 12) as f32 * 18.0 + 20.0;
+    ui.scroll()
+        .both_axes()
+        .h(height)
+        .w_fill()
+        .p(8)
+        .bg(t.muted)
+        .rounded_md()
+        .children(|ui| {
+            code_text(ui, body.trim_end());
+        });
 }
 
 fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
     let t = ui.theme();
-    ui.scroll().fill().p(10).gap(10).children(|ui| {
+    ui.scroll().fill().p(10).gap(12).children(|ui| {
         if task.check_runs.is_empty() {
             ui.empty(t!("checks-empty"))
                 .icon(IconName::Terminal)
@@ -341,61 +237,62 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
             return;
         }
 
-        for run in &task.check_runs {
+        for run in task.check_runs.iter().rev() {
             ui.key(run.attempt, |ui| {
-                let border = if run.passed { t.success } else { t.danger };
-                ui.column()
-                    .w_fill()
-                    .p(14)
-                    .gap(8)
-                    .bg(t.surface)
-                    .border(1, border)
-                    .rounded_md()
-                    .children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .gap(6)
-                            .flex_wrap()
-                            .children(|ui| {
-                                ui.text(t!("check-attempt", attempt = run.attempt))
-                                    .font_bold();
-                                if run.passed {
-                                    ui.badge(t!("pass")).success();
-                                } else {
-                                    ui.badge(t!("fail")).danger();
-                                }
-                                ui.badge(t!("exit-code", code = run.exit_code));
-                                ui.badge(t!("elapsed", ms = run.duration_ms));
-                            });
-                        ui.text(format!("$ {}", run.command))
-                            .text_sm()
-                            .mono()
-                            .muted()
-                            .selectable();
-                        if !run.stdout.trim().is_empty() {
-                            ui.text(t!("stdout")).text_sm().font_semibold().muted();
-                            ui.column()
-                                .w_fill()
-                                .p(8)
-                                .bg(t.muted)
-                                .rounded_sm()
-                                .children(|ui| {
-                                    ui.text(run.stdout.trim()).text_sm().mono().selectable();
-                                });
+                ui.column().w_fill().gap(8).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .gap(6)
+                        .flex_wrap()
+                        .children(|ui| {
+                            ui.text(t!("check-attempt", attempt = run.attempt))
+                                .font_semibold()
+                                .text_sm();
+                            if run.passed {
+                                ui.badge(t!("pass")).success();
+                            } else {
+                                ui.badge(t!("fail")).danger();
+                            }
+                            ui.text(t!("exit-code", code = run.exit_code))
+                                .text_sm()
+                                .muted();
+                            ui.text(t!("elapsed", ms = run.duration_ms))
+                                .text_sm()
+                                .muted();
+                            ui.spacer();
+                            if ui
+                                .button(t!("check-copy", attempt = run.attempt))
+                                .icon(IconName::Copy)
+                                .icon_only()
+                                .small()
+                                .ghost()
+                                .tooltip(t!("check-copy", attempt = run.attempt))
+                                .clicked()
+                            {
+                                ui.copy_text(format!(
+                                    "$ {}\n{}\n{}",
+                                    run.command, run.stdout, run.stderr
+                                ));
+                            }
+                        });
+                    ui.text(format!("$ {}", run.command))
+                        .text_sm()
+                        .mono()
+                        .muted()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&run.command);
+                    for (stream, body) in [(t!("stdout"), &run.stdout), (t!("stderr"), &run.stderr)]
+                    {
+                        if body.trim().is_empty() {
+                            continue;
                         }
-                        if !run.stderr.trim().is_empty() {
-                            ui.text(t!("stderr")).text_sm().font_semibold().muted();
-                            ui.column()
-                                .w_fill()
-                                .p(8)
-                                .bg(t.muted)
-                                .rounded_sm()
-                                .children(|ui| {
-                                    ui.text(run.stderr.trim()).text_sm().mono().selectable();
-                                });
-                        }
-                    });
+                        ui.text(stream).text_sm().muted();
+                        render_output(ui, body);
+                    }
+                });
+                ui.separator();
             });
         }
     });

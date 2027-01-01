@@ -33,7 +33,7 @@ CPUI is the required foundation of the desktop application, not merely its name 
 
 - **Left** — Open a Git repository, search chats, or click **+** beside a project to start a task there. Each chat is one existing orchestrator task with its own worktree.
 - **Center** — Describe a change and choose a worker. **Task settings** contains the optional title, check command, reviewer and dependency. Click **Start Task** or press Ctrl+Enter (Cmd+Enter on macOS). The first line becomes the title if you leave it blank. **Show timeline** reveals the full event and tool history.
-- **Right** — Browse the unified **Diff** or choose one file. **Terminal** runs guarded commands and can attach output to a draft. Check the displayed directory before running a command. **Checks** and **Details** show verification output, branches and worktree paths.
+- **Right** — Browse the numbered **Diff** or choose one file. The code button switches to the raw Git patch. The copy button copies the current selection. **Terminal** runs guarded commands and can attach output to a draft. Check the displayed directory before running a command. **Checks** and **Details** show verification output, branches and worktree paths.
 
 Drag either divider to resize the panes. The outer toolbar buttons hide or restore them. On narrow windows, opening one side hides the other.
 

@@ -105,6 +105,26 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
             .iter()
             .any(|el| el.name() == Some("审查通过"))
     );
+    let transcript = ui.all(Role::Label);
+    assert!(
+        transcript
+            .iter()
+            .any(|el| el.name().is_some_and(|s| s.contains("已修复 split_total")))
+    );
+    assert!(
+        transcript
+            .iter()
+            .any(|el| el.name().is_some_and(|s| s.contains("4 项测试通过")))
+    );
+    assert!(!transcript.iter().any(|el| {
+        el.name()
+            .is_some_and(|s| s.contains("applying targeted repair from feedback"))
+    }));
+    assert!(task.timeline.iter().any(|entry| {
+        entry
+            .detail
+            .contains("applying targeted repair from feedback")
+    }));
     ui.click(Role::Tab, "检查");
     assert!(
         ui.all(Role::Label)

@@ -263,23 +263,14 @@ fn render_commands(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         .font_semibold()
                         .selectable();
                     if !block.stdout.trim().is_empty() {
-                        ui.text(&block.stdout)
-                            .mono()
-                            .text_sm()
-                            .w_fill()
-                            .selectable();
+                        super::workspace::render_output(ui, &block.stdout);
                     }
                     if !block.stderr.trim().is_empty() {
                         ui.text(t!("block-stderr"))
                             .text_sm()
                             .font_semibold()
                             .text_color(t.danger);
-                        ui.text(&block.stderr)
-                            .mono()
-                            .text_sm()
-                            .text_color(t.danger)
-                            .w_fill()
-                            .selectable();
+                        super::workspace::render_output(ui, &block.stderr);
                     }
                     ui.row()
                         .w_fill()

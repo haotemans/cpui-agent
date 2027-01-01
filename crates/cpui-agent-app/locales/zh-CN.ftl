@@ -387,7 +387,7 @@ new-project-chat = 在 { $name } 中新建会话
 start-with-repo = 先打开一个 Git 仓库。
 intro-title = 想做点什么？
 intro-subtitle = 写下需求，在独立的 Git 工作树中查看改动。
-intro-no-project = 从左侧打开项目，或先试试演示。
+intro-no-project = 选择一个 Git 项目，或从下方的演示开始。
 chat-draft = 描述任务和要求…
 chat-user = 你
 chat-settings = 任务设置
@@ -402,7 +402,6 @@ chat-draft-followup = 智能体正在工作，可以先写下反馈…
 chat-repair-later = 等待审查完成后发送
 chat-idle = 等待智能体响应…
 chat-attempt = 第 { $attempt } 轮
-chat-no-branch = 尚未选择项目
 chat-assignee = 执行智能体
 pane-diff = 差异
 pane-shell = 终端
@@ -420,3 +419,28 @@ terminal-attach = 将 { $id } 附加到草稿
 terminal-attach-repair = 将 { $id } 附加到反馈
 open-settings = 配置智能体
 prompt-empty = 请先填写任务内容。
+
+## Built-in demo conversation
+
+demo-inspecting = 正在检查 pricing.py 和 test_pricing.py，准备处理「{ $title }」。
+demo-implemented = 已在 pricing.py 加入 max_discount_cents 上限，并为折扣和 split_total 补充测试，准备运行检查。
+demo-repairing = 正在修复 split_total，让它拒绝小于或等于零的份数。
+demo-repaired = 已修复 split_total，在 parts <= 0 时抛出 ValueError，正在重新运行检查。
+demo-reviewing = 正在审查 { $files } 个文件的改动和检查结果。
+demo-check-failed = { $error }。当 parts <= 0 时，split_total 应抛出 ValueError("parts must be positive")。
+demo-scoped = 正在检查 { $file }，准备处理「{ $title }」。
+demo-scoped-done = 已实现 { $file }，并在 { $tests } 中添加测试。
+demo-repair-file = 正在根据你的反馈修改 { $file }。
+demo-repair-test = 已根据你的反馈在 { $file } 中添加 { $method }。
+demo-notes = 演示执行器将把任务记录到 .cpui-agent-task-notes.md，源文件会保持原样。
+chat-retry = 根据审查意见开始第 { $attempt } 轮
+chat-demo-agent = 脚本演示
+chat-fast-agent = 快速演示
+chat-open-repo = 选择项目
+chat-keyboard = Ctrl+Enter 发送
+diff-source = 查看原始差异
+diff-rendered = 返回代码视图
+diff-copy = 复制补丁
+check-copy = 复制第 { $attempt } 轮检查输出
+chat-check-result = { $count } 项测试通过
+diff-file-all = 全部

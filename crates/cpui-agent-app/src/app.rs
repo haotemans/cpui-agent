@@ -26,7 +26,7 @@ use cpui_agent_tools::{
     execute_shell_command, fetch_page, submit_form_url,
 };
 use cpui_agent_workspace::{
-    DemoRepoFixture, GitWorkspaceManager, WorkspaceError, WorkspaceService,
+    DemoRepoFixture, GitWorkspaceManager, RepoInfo, WorkspaceError, WorkspaceService,
     default_demo_check_command,
 };
 
@@ -182,6 +182,10 @@ pub enum WorkbenchEvent {
     ShellFinished {
         block: Box<ShellBlock>,
     },
+    ProjectInspected {
+        requested_path: String,
+        result: Result<RepoInfo, WorkspaceError>,
+    },
     BrowserLoaded {
         result: Result<Box<BrowserPage>, BrowserError>,
         push_history: bool,
@@ -283,6 +287,8 @@ pub struct CpuiAgentApp {
     pub sidebar_open: bool,
     pub inspector_open: bool,
     pub show_project_form: bool,
+    pub opening_project: bool,
+    pub raw_diff: bool,
     pub show_session_filter: bool,
     pub show_task_options: bool,
     pub show_timeline: bool,
@@ -438,6 +444,8 @@ impl CpuiAgentApp {
             sidebar_open: true,
             inspector_open: true,
             show_project_form: false,
+            opening_project: false,
+            raw_diff: false,
             show_session_filter: false,
             show_task_options: false,
             show_timeline: false,
@@ -1108,8 +1116,28 @@ impl CpuiAgentApp {
             self.inline_error = Some(t!("repo-required"));
             return;
         }
-        let path = Path::new(&raw);
-        match self.workspace_mgr.inspect_repo(path) {
+        if self.opening_project {
+            return;
+        }
+        self.opening_project = true;
+        self.inline_error = None;
+        let manager = Arc::clone(&self.workspace_mgr);
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let result = manager.inspect_repo(Path::new(&raw));
+            let _ = tx.send(WorkbenchEvent::ProjectInspected {
+                requested_path: raw,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn finish_opening_project(&mut self, result: Result<RepoInfo, WorkspaceError>) {
+        match result {
             Ok(info) => {
                 let name = info
                     .root_path
@@ -1118,17 +1146,34 @@ impl CpuiAgentApp {
                     .unwrap_or("repository")
                     .to_string();
                 let root_str = info.root_path.to_string_lossy().into_owned();
-                let id = format!(
-                    "repo-{name}-{}",
-                    info.head_commit.chars().take(6).collect::<String>()
-                );
+                let existing = self.projects.iter().find(|p| p.path == root_str);
+                let id = if let Some(project) = existing {
+                    project.id.clone()
+                } else {
+                    // Clones may have both the same folder name and the same HEAD.
+                    let base = format!(
+                        "repo-{name}-{}",
+                        info.head_commit.chars().take(6).collect::<String>()
+                    );
+                    let mut id = base.clone();
+                    let mut suffix = 2;
+                    while self.projects.iter().any(|p| p.id == id) {
+                        id = format!("{base}-{suffix}");
+                        suffix += 1;
+                    }
+                    id
+                };
                 let project = PersistedProject {
                     id,
                     name,
                     path: root_str.clone(),
                     base_branch: info.current_branch,
-                    default_check_command: self.check_command_input.trim().to_string(),
-                    is_demo: false,
+                    default_check_command: match existing {
+                        Some(project) => project.default_check_command.clone(),
+                        None if self.selected_project_id.is_some() => default_demo_check_command(),
+                        None => self.check_command_input.trim().to_string(),
+                    },
+                    is_demo: existing.is_some_and(|p| p.is_demo),
                 };
                 self.projects.retain(|p| p.path != root_str);
                 self.projects.insert(0, project.clone());
@@ -1356,6 +1401,15 @@ impl CpuiAgentApp {
 
         while let Ok(event) = self.workbench_rx.try_recv() {
             match event {
+                WorkbenchEvent::ProjectInspected {
+                    requested_path,
+                    result,
+                } => {
+                    self.opening_project = false;
+                    if self.repo_path_input.trim() == requested_path {
+                        self.finish_opening_project(result);
+                    }
+                }
                 WorkbenchEvent::AgentProbeCompleted { id, status } => {
                     self.agent_probes.insert(id, status);
                 }
@@ -1620,6 +1674,12 @@ impl App for CpuiAgentApp {
             ..cpui::Edges::default()
         });
         self.drain_events(ui);
+        if let Some([path]) = ui.file_dialog_result("choose-repo")
+            && !self.opening_project
+        {
+            self.repo_path_input = path.to_string_lossy().into_owned();
+            self.open_repo_from_input();
+        }
 
         let t = ui.theme();
         ui.column().fill().bg(t.background).children(|ui| {

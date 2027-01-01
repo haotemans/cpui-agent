@@ -31,6 +31,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 }
                 if ui
                     .button(t!("add-project"))
+                    .disabled(app.opening_project)
                     .icon(IconName::FolderPlus)
                     .icon_only()
                     .outline()
@@ -50,14 +51,14 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 }
             });
 
-            if let Some([path]) = ui.file_dialog_result("choose-repo") {
-                app.repo_path_input = path.to_string_lossy().into_owned();
-                app.open_repo_from_input();
-            }
-
             if app.projects.is_empty() || app.show_project_form {
                 ui.column().w_fill().gap(8).children(|ui| {
-                    ui.text(t!("repo-location")).text_sm().font_medium().muted();
+                    ui.row().w_fill().gap(6).items_center().children(|ui| {
+                        ui.text(t!("repo-location")).text_sm().font_medium().muted();
+                        if app.opening_project {
+                            ui.spinner().size(12);
+                        }
+                    });
                     let submitted = ui
                         .text_input(&mut app.repo_path_input)
                         .placeholder(t!("repo-path"))
@@ -67,6 +68,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
                         if ui
                             .button(t!("open-repo"))
+                            .disabled(app.opening_project)
                             .icon(IconName::GitBranch)
                             .outline()
                             .w_fill()

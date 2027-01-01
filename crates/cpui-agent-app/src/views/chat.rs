@@ -1,4 +1,4 @@
-use cpui::{Align, IconName, Key, Shortcut, Ui, t};
+use cpui::{Align, FileDialog, IconName, Key, Shortcut, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineEntry, TimelineKind};
 use cpui_agent_runtime::NativeStance;
 
@@ -82,12 +82,15 @@ pub(super) fn render_chat(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<
                 task_footer(app, ui, task);
             });
         } else {
-            if app.show_task_options {
-                ui.spacer();
-            } else {
-                welcome(app, ui);
-            }
-            composer(app, ui);
+            ui.column().fill().justify_center().gap(12).children(|ui| {
+                if !app.show_task_options {
+                    welcome(app, ui);
+                }
+                composer(app, ui);
+                if !app.show_task_options {
+                    examples(app, ui);
+                }
+            });
         }
     });
 }
@@ -95,11 +98,10 @@ pub(super) fn render_chat(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<
 fn welcome(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
     ui.column()
-        .fill()
-        .p(18)
+        .w_fill()
+        .px(18)
         .gap(12)
         .items_center()
-        .justify_center()
         .children(|ui| {
             ui.column()
                 .p(12)
@@ -118,27 +120,39 @@ fn welcome(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             .w_fill()
             .text_align(Align::Center)
             .muted();
-            ui.row().gap(8).items_center().flex_wrap().children(|ui| {
-                if app.projects.iter().all(|p| !p.is_demo)
-                    && ui
-                        .button(t!("run-demo"))
-                        .icon(IconName::Play)
-                        .outline()
-                        .small()
-                        .clicked()
-                {
-                    let _ = app.run_demo_mvp();
-                }
-                if ui
-                    .button(t!("launch-fleet"))
-                    .icon(IconName::Layers)
+        });
+}
+
+fn examples(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
+    if app.selected_project().is_some_and(|p| !p.is_demo) {
+        return;
+    }
+    ui.row()
+        .w_fill()
+        .justify_center()
+        .gap(8)
+        .items_center()
+        .flex_wrap()
+        .children(|ui| {
+            if app.projects.iter().all(|p| !p.is_demo)
+                && ui
+                    .button(t!("run-demo"))
+                    .icon(IconName::Play)
                     .outline()
                     .small()
                     .clicked()
-                {
-                    let _ = app.launch_demo_fleet();
-                }
-            });
+            {
+                let _ = app.run_demo_mvp();
+            }
+            if ui
+                .button(t!("launch-fleet"))
+                .icon(IconName::Layers)
+                .outline()
+                .small()
+                .clicked()
+            {
+                let _ = app.launch_demo_fleet();
+            }
         });
 }
 
@@ -183,14 +197,14 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .bg(t.surface)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(t!("chat-title")).text_sm().muted();
+                        ui.text(t!("chat-title")).text_sm().w(99).muted();
                         ui.text_input(&mut app.task_title_input)
                             .placeholder(t!("chat-title-hint"))
                             .small()
                             .w_fill();
                     });
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(t!("check-command")).text_sm().muted();
+                        ui.text(t!("check-command")).text_sm().w(99).muted();
                         ui.text_input(&mut app.check_command_input)
                             .placeholder(t!("check-command"))
                             .mono()
@@ -198,13 +212,13 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             .w_fill();
                     });
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(t!("reviewer")).text_sm().muted();
+                        ui.text(t!("reviewer")).text_sm().w(99).muted();
                         ui.select(&mut app.selected_reviewer_adapter, &adapters)
                             .small()
                             .w_fill();
                     });
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(t!("depends")).text_sm().muted();
+                        ui.text(t!("depends")).text_sm().w(99).muted();
                         ui.select(&mut app.selected_dependency_task, &dependencies)
                             .small()
                             .w_fill();
@@ -255,6 +269,7 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     let send = ui
                         .button(t!("chat-send"))
                         .icon(IconName::ArrowUp)
+                        .tooltip(t!("chat-keyboard"))
                         .primary()
                         .small()
                         .disabled(disabled)
@@ -265,14 +280,28 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 });
             });
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.icon(IconName::Worktree)
-                .size(14)
-                .text_color(t.muted_foreground);
             if let Some(project) = app.selected_project() {
-                ui.text(&project.name).text_sm().truncate().muted();
+                ui.icon(IconName::Worktree)
+                    .size(14)
+                    .text_color(t.muted_foreground);
+                ui.text(&project.name)
+                    .text_sm()
+                    .truncate()
+                    .muted()
+                    .tooltip(&project.path);
                 ui.text(t!("chat-context")).text_sm().muted();
-            } else {
-                ui.text(t!("chat-no-branch")).text_sm().muted();
+            } else if ui
+                .button(t!("chat-open-repo"))
+                .disabled(app.opening_project)
+                .icon(IconName::FolderOpen)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ui.show_file_dialog(
+                    "choose-repo",
+                    FileDialog::open_folder().title(t!("pick-git-repo").to_string()),
+                );
             }
             ui.spacer();
             if ui
@@ -324,19 +353,46 @@ fn conversation(ui: &mut Ui<'_>, task: &TaskRecord) {
                     &task.prompt
                 },
             );
+            let mut last_speaker = None;
             for (index, entry) in task.timeline.iter().enumerate() {
                 ui.key(entry.id, |ui| match entry.kind {
-                    TimelineKind::WorkerMessage | TimelineKind::ReviewerMessage => {
-                        if let Some(next) = task.timeline.get(index + 1)
+                    TimelineKind::WorkerMessage
+                    | TimelineKind::ReviewerMessage
+                    | TimelineKind::ReviewVerdict => {
+                        if entry.kind == TimelineKind::ReviewerMessage
+                            && let Some(next) = task.timeline.get(index + 1)
                             && next.kind == TimelineKind::ReviewVerdict
-                            && next.detail == entry.detail
+                            && (next.detail == entry.detail
+                                || next
+                                    .detail
+                                    .strip_prefix(entry.detail.as_str())
+                                    .is_some_and(|s| s.starts_with("\nNext step: ")))
                         {
                             return;
                         }
-                        agent_turn(ui, task, entry);
+                        if entry.kind == TimelineKind::ReviewVerdict
+                            && entry
+                                .title
+                                .starts_with("Reviewer requested targeted repair — retrying")
+                        {
+                            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                                ui.icon(IconName::RotateCcw)
+                                    .size(14)
+                                    .text_color(t.muted_foreground);
+                                ui.text(t!("chat-retry", attempt = entry.attempt + 1))
+                                    .text_sm()
+                                    .muted()
+                                    .w_fill();
+                            });
+                            last_speaker = None;
+                            return;
+                        }
+                        let speaker = (entry.kind == TimelineKind::WorkerMessage, entry.attempt);
+                        agent_turn(ui, task, entry, last_speaker != Some(speaker));
+                        last_speaker = Some(speaker);
                     }
-                    TimelineKind::ReviewVerdict => agent_turn(ui, task, entry),
                     TimelineKind::CheckRun if entry.passed.is_some() => {
+                        last_speaker = None;
                         let passed = entry.passed == Some(true);
                         ui.row().w_fill().items_center().gap(7).children(|ui| {
                             ui.icon(if passed {
@@ -357,6 +413,7 @@ fn conversation(ui: &mut Ui<'_>, task: &TaskRecord) {
                         });
                     }
                     TimelineKind::Approval if entry.title == "Human requested targeted repair" => {
+                        last_speaker = None;
                         user_turn(ui, &entry.detail);
                     }
                     TimelineKind::Error => {
@@ -381,7 +438,7 @@ fn conversation(ui: &mut Ui<'_>, task: &TaskRecord) {
         });
 }
 
-fn agent_turn(ui: &mut Ui<'_>, task: &TaskRecord, entry: &TimelineEntry) {
+fn agent_turn(ui: &mut Ui<'_>, task: &TaskRecord, entry: &TimelineEntry, heading: bool) {
     let t = ui.theme();
     let worker = entry.kind == TimelineKind::WorkerMessage;
     let verdict = entry.kind == TimelineKind::ReviewVerdict;
@@ -391,24 +448,36 @@ fn agent_turn(ui: &mut Ui<'_>, task: &TaskRecord, entry: &TimelineEntry) {
         &task.reviewer_adapter_id
     };
     ui.column().w_fill().gap(6).children(|ui| {
-        ui.row().w_fill().items_center().gap(7).children(|ui| {
-            ui.icon(if worker {
-                IconName::Cpu
-            } else {
-                IconName::ShieldCheck
-            })
-            .size(16)
-            .text_color(if worker { t.accent } else { t.foreground });
-            ui.text(if worker { t!("worker") } else { t!("reviewer") })
-                .text_sm()
-                .font_semibold();
-            ui.text(adapter).text_sm().muted().truncate().w_fill();
-            if entry.attempt > 0 {
-                ui.text(t!("chat-attempt", attempt = entry.attempt))
+        if heading {
+            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                ui.icon(if worker {
+                    IconName::Cpu
+                } else {
+                    IconName::ShieldCheck
+                })
+                .size(16)
+                .text_color(if worker { t.accent } else { t.foreground });
+                ui.text(if worker { t!("worker") } else { t!("reviewer") })
                     .text_sm()
-                    .muted();
-            }
-        });
+                    .font_semibold();
+                let name = match adapter.as_str() {
+                    "scripted-mvp" => t!("chat-demo-agent").to_string(),
+                    "scripted-fast" => t!("chat-fast-agent").to_string(),
+                    _ => adapter.clone(),
+                };
+                ui.text(name)
+                    .text_sm()
+                    .muted()
+                    .truncate()
+                    .w_fill()
+                    .tooltip(adapter);
+                if entry.attempt > 0 {
+                    ui.text(t!("chat-attempt", attempt = entry.attempt))
+                        .text_sm()
+                        .muted();
+                }
+            });
+        }
         if verdict {
             ui.text(i18n::timeline_title(task, entry))
                 .text_sm()
@@ -421,7 +490,7 @@ fn agent_turn(ui: &mut Ui<'_>, task: &TaskRecord, entry: &TimelineEntry) {
                 });
         }
         if !entry.detail.is_empty() {
-            ui.text(i18n::timeline_detail(task, entry))
+            ui.text(i18n::chat_detail(task, entry))
                 .w_fill()
                 .line_height(21)
                 .selectable();
