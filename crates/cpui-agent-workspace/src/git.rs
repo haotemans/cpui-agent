@@ -342,10 +342,9 @@ mod tests {
         let merged = mgr.commit_and_merge(&wt1, "Add extra.txt").unwrap();
         assert_eq!(merged.merged_into_branch, "main");
         assert!(!wt1.worktree_path.exists());
-        assert_eq!(
-            fs::read_to_string(demo.repo_path.join("extra.txt")).unwrap(),
-            "merged line\n"
-        );
+        // Git may check out the merged text as CRLF when core.autocrlf is enabled.
+        let merged_text = fs::read_to_string(demo.repo_path.join("extra.txt")).unwrap();
+        assert_eq!(merged_text.replace("\r\n", "\n"), "merged line\n");
 
         let wt2 = mgr
             .create_worktree(&demo.repo_path, &wt_root, "task-discard", "main")
