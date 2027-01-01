@@ -2,14 +2,15 @@ mod surface;
 
 use std::time::Duration;
 
-use cpui::{Align, IconName, Side, Ui, t};
+use cpui::{Align, IconName, Ui, t};
 use cpui_agent_tools::{
     ShellScope,
     terminal::{Control, Process, screen_for_agent},
 };
 
 use crate::app::CpuiAgentApp;
-use crate::terminal::{Mode, Provider, Tab};
+use crate::terminal::{Mode, Tab};
+use cpui_agent_runtime::NativeAgentConfig;
 
 const DEFAULT_SCOPE: ShellScope = ShellScope::SelectedWorktree;
 
@@ -28,14 +29,6 @@ fn shell_name(id: usize) -> String {
         "{} {id}",
         if cfg!(windows) { "PowerShell" } else { "Shell" }
     )
-}
-
-fn provider_name(provider: Provider) -> String {
-    match provider {
-        Provider::Codex => "Codex".into(),
-        Provider::Claude => "Claude Code".into(),
-        Provider::Demo => t!("term-demo").to_string(),
-    }
 }
 
 pub(super) fn render(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
@@ -101,11 +94,16 @@ pub(super) fn render(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             super::shell::render_shell(app, ui);
             return;
         }
+        let config = app.models.config();
+        let mut settings = false;
         if let Some(tab) = app.dock.group.selected_mut() {
             let mut close = false;
             ui.key(("pty", tab.id, tab.initial_dir.clone()), |ui| {
-                close = render_active(tab, ui);
+                close = render_active(tab, ui, &config, &mut settings);
             });
+            if settings {
+                app.open_models();
+            }
             if close {
                 app.dock.group.close();
                 if app.dock.group.tabs.is_empty() {
@@ -213,7 +211,12 @@ fn tab_menu(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, compact: bool) {
     }
 }
 
-fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
+fn render_active(
+    tab: &mut Tab,
+    ui: &mut Ui<'_>,
+    config: &NativeAgentConfig,
+    settings: &mut bool,
+) -> bool {
     let mut close = false;
     let running = matches!(tab.live.process(), Process::Running(_) | Process::Starting);
     if tab.confirm_close {
@@ -301,7 +304,7 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
         return false;
     }
 
-    if running && tab.editing && tab.provider != Provider::Demo {
+    if running && tab.editing {
         sharing_preview(ui, tab);
     } else {
         surface::show(ui, tab);
@@ -329,7 +332,7 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
                     close = true;
                 }
             } else if tab.editing {
-                goal(ui, tab);
+                goal(ui, tab, config, settings);
             } else {
                 status(ui, tab);
             }
@@ -393,7 +396,7 @@ fn review(ui: &mut Ui<'_>, tab: &Tab, text: &str, agent: bool) {
             .bg(t.surface.mix(t.warning, 0.07))
             .children(|ui| {
                 if agent {
-                    ui.text(t!("term-proposal", agent = provider_name(tab.provider)))
+                    ui.text(t!("term-proposal", agent = crate::brand::title()))
                         .font_medium()
                         .text_sm()
                         .text_color(t.warning);
@@ -433,11 +436,11 @@ fn status(ui: &mut Ui<'_>, tab: &mut Tab) {
         }
         Control::Human => (t!("term-you").to_string(), t.success),
         Control::Observing => (
-            t!("term-observing", agent = provider_name(tab.provider)).to_string(),
+            t!("term-observing", agent = crate::brand::title()).to_string(),
             t.accent,
         ),
         Control::Thinking => (
-            t!("term-thinking", agent = provider_name(tab.provider)).to_string(),
+            t!("term-thinking", agent = crate::brand::title()).to_string(),
             t.accent,
         ),
         Control::Question(message) => (
@@ -512,63 +515,51 @@ fn status(ui: &mut Ui<'_>, tab: &mut Tab) {
     }
 }
 
-fn goal(ui: &mut Ui<'_>, tab: &mut Tab) {
-    let chooser = ui
-        .button(provider_name(tab.provider))
+fn goal(ui: &mut Ui<'_>, tab: &mut Tab, config: &NativeAgentConfig, settings: &mut bool) {
+    let connection = &config.connection;
+    let can_start = connection.ready().is_ok();
+    let label = if can_start {
+        connection.model.chars().take(21).collect::<String>()
+    } else {
+        t!("model-configure").to_string()
+    };
+    let hint = if can_start {
+        format!("{} · {}", connection.model, connection.endpoint)
+    } else {
+        t!("model-required").to_string()
+    };
+    if ui
+        .button(&label)
+        .icon(IconName::Settings)
         .small()
         .ghost()
-        .icon_end(IconName::ChevronDown)
-        .aria_label(t!("term-agent"))
-        .response();
-    ui.dropdown_menu(&chooser)
-        .align(Align::Start)
-        .side(Side::Top)
-        .children(|ui| {
-            for provider in [Provider::Codex, Provider::Claude, Provider::Demo] {
-                if ui
-                    .menu_item(provider_name(provider))
-                    .icon(if tab.provider == provider {
-                        IconName::Check
-                    } else {
-                        IconName::Sparkle
-                    })
-                    .clicked()
-                {
-                    tab.provider = provider;
-                    tab.focus_goal = true;
-                }
-            }
-        });
-    let demo = tab.provider == Provider::Demo;
-    let mut submitted = false;
-    if demo {
-        ui.text(t!("term-demo-hint"))
-            .text_sm()
-            .muted()
-            .truncate()
-            .w_fill()
-            .tooltip(t!("term-demo-hint"));
-    } else {
-        let input = ui
-            .text_input(&mut tab.goal)
-            .aria_label(t!("term-goal"))
-            .placeholder(t!("term-goal"))
-            .tooltip(t!("term-share"))
-            .small()
-            .w_fill()
-            .response();
-        if tab.focus_goal {
-            ui.focus(&input);
-            tab.focus_goal = false;
-        }
-        submitted = input.submitted();
+        .aria_label(t!("nav-models"))
+        .tooltip(hint)
+        .clicked()
+    {
+        *settings = true;
     }
+    let input = ui
+        .text_input(&mut tab.goal)
+        .aria_label(t!("term-goal"))
+        .placeholder(t!("term-goal"))
+        .tooltip(t!("term-share"))
+        .small()
+        .w_fill()
+        .response();
+    if tab.focus_goal {
+        ui.focus(&input);
+        tab.focus_goal = false;
+    }
+    let submitted = input.submitted();
     if icon(ui, IconName::Close, t!("dismiss")) {
         tab.take();
         return;
     }
     let disabled = tab.live.awaiting_user()
-        || (!demo && (tab.goal.trim().is_empty() || tab.goal.len() > 4096));
+        || !can_start
+        || tab.goal.trim().is_empty()
+        || tab.goal.len() > 4096;
     let send = ui
         .button(t!("term-start"))
         .icon(IconName::ArrowUp)
@@ -578,13 +569,7 @@ fn goal(ui: &mut Ui<'_>, tab: &mut Tab) {
         .disabled(disabled)
         .clicked();
     if !disabled && (send || submitted) {
-        if demo {
-            tab.live.hand_off("demo", tab.provider.planner());
-            tab.editing = false;
-            tab.focus_prompt = true;
-        } else {
-            tab.begin();
-        }
+        tab.begin(config);
         ui.request_repaint();
     }
 }

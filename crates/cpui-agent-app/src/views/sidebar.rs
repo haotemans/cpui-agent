@@ -15,30 +15,18 @@ enum Selection {
     Fold(String),
 }
 
-struct AgentGroup<'a> {
+struct ProjectGroup<'a> {
     id: &'a str,
     name: String,
     enabled: bool,
     chats: Vec<&'a TaskRecord>,
 }
 
-pub(super) fn agent_name(app: &CpuiAgentApp, id: &str) -> String {
+pub(super) fn agent_name(_app: &CpuiAgentApp, id: &str) -> String {
     match id {
-        "scripted-mvp" => t!("chat-demo-agent").to_string(),
-        "scripted-fast" => t!("chat-fast-agent").to_string(),
-        "native-agent" => t!("chat-native-agent").to_string(),
-        _ => app
-            .adapter_infos
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| a.display_name.clone())
-            .or_else(|| {
-                app.agent_profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.display_name.clone())
-            })
-            .unwrap_or_else(|| id.to_owned()),
+        "scripted-mvp" | "scripted-fast" => t!("chat-demo-agent").to_string(),
+        cpui_agent_runtime::NATIVE_AGENT_ID => crate::brand::title().to_string(),
+        _ => t!("chat-archived").to_string(),
     }
 }
 
@@ -46,27 +34,30 @@ fn filtering(app: &CpuiAgentApp) -> bool {
     !app.session_search.trim().is_empty() || app.session_filter != SessionFilter::All
 }
 
-// Group by the worker's stable ID, never its translated name, project or reviewer.
-// Preserve disabled agents with history and avoid reordering groups on each streamed message.
-fn agent_groups(app: &CpuiAgentApp) -> Vec<AgentGroup<'_>> {
+// Chats have one owner, Yi. Keep worktrees grouped by stable project ID.
+fn project_groups(app: &CpuiAgentApp) -> Vec<ProjectGroup<'_>> {
     let mut index = HashMap::new();
     let mut groups = Vec::new();
-    for agent in &app.adapter_infos {
-        index.insert(agent.id.as_str(), groups.len());
-        groups.push(AgentGroup {
-            id: &agent.id,
-            name: agent_name(app, &agent.id),
+    for project in &app.projects {
+        index.insert(project.id.as_str(), groups.len());
+        groups.push(ProjectGroup {
+            id: &project.id,
+            name: project.name.clone(),
             enabled: true,
             chats: Vec::new(),
         });
     }
     let query = app.session_search.trim().to_lowercase();
     for task in &app.tasks {
-        let worker = task.worker_adapter_id.as_str();
-        let i = *index.entry(worker).or_insert_with(|| {
-            groups.push(AgentGroup {
-                id: worker,
-                name: agent_name(app, worker),
+        let project = task.project_id.as_str();
+        let i = *index.entry(project).or_insert_with(|| {
+            groups.push(ProjectGroup {
+                id: project,
+                name: task
+                    .repo_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| project.to_owned()),
                 enabled: false,
                 chats: Vec::new(),
             });
@@ -82,10 +73,11 @@ fn agent_groups(app: &CpuiAgentApp) -> Vec<AgentGroup<'_>> {
             .chats
             .sort_by_key(|t| Reverse((t.updated_at_ms, t.created_at_ms, &t.id)));
     }
+    groups.sort_by_key(|g| Reverse(g.chats.first().map(|t| t.updated_at_ms)));
     groups
 }
 
-fn matches_filter(task: &TaskRecord, filter: SessionFilter, agent: &str, query: &str) -> bool {
+fn matches_filter(task: &TaskRecord, filter: SessionFilter, project: &str, query: &str) -> bool {
     let included = match filter {
         SessionFilter::All => true,
         SessionFilter::Active => task.status.is_active(),
@@ -96,7 +88,7 @@ fn matches_filter(task: &TaskRecord, filter: SessionFilter, agent: &str, query: 
         return included;
     }
     let matches = |s: &str| s.to_lowercase().contains(query);
-    matches(agent)
+    matches(project)
         || matches(&task.worker_adapter_id)
         || matches(&task.id)
         || matches(&task.title)
@@ -137,21 +129,25 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             if let Some(error) = &app.inline_error {
                 ui.alert(error).danger();
             }
-            let groups = agent_groups(app);
+            let groups = project_groups(app);
             let current = app
                 .selected_task()
-                .map_or(app.selected_worker_adapter.as_str(), |task| {
-                    task.worker_adapter_id.as_str()
-                });
+                .map(|t| t.project_id.as_str())
+                .or(app.selected_project_id.as_deref())
+                .unwrap_or_default();
             ui.scroll().fill().gap(9).children(|ui| {
                 if groups.is_empty() {
-                    ui.text(t!("no-matching-sessions"))
-                        .text_sm()
-                        .muted()
-                        .w_fill();
+                    ui.text(if filtering(app) {
+                        t!("no-matching-sessions")
+                    } else {
+                        t!("chat-no-history")
+                    })
+                    .text_sm()
+                    .muted()
+                    .w_fill();
                 }
                 for group in groups {
-                    let collapsed = !filtering(app) && app.collapsed_agents.contains(group.id);
+                    let collapsed = !filtering(app) && app.collapsed_projects.contains(group.id);
                     ui.key(group.id, |ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
                             if let Some(action) = group_header(
@@ -183,11 +179,14 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             project_controls(app, ui);
         });
     match selected {
-        Some(Selection::Compose(worker)) => app.new_agent_chat(&worker),
+        Some(Selection::Compose(project)) => {
+            app.select_project(&project);
+            app.new_thread();
+        }
         Some(Selection::Thread(id)) => app.select_task(id),
         Some(Selection::Fold(id)) => {
-            if !app.collapsed_agents.remove(&id) {
-                app.collapsed_agents.insert(id);
+            if !app.collapsed_projects.remove(&id) {
+                app.collapsed_projects.insert(id);
             }
         }
         None => {}
@@ -278,7 +277,7 @@ fn actions(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
 fn group_header(
     ui: &mut Ui<'_>,
-    group: &AgentGroup<'_>,
+    group: &ProjectGroup<'_>,
     current: bool,
     collapsed: bool,
     filtering: bool,
@@ -287,9 +286,9 @@ fn group_header(
     let mut action = None;
     ui.row().w_fill().gap(3).items_center().children(|ui| {
         let label = if collapsed {
-            t!("expand-agent", agent = &group.name)
+            t!("expand-project", project = &group.name)
         } else {
-            t!("collapse-agent", agent = &group.name)
+            t!("collapse-project", project = &group.name)
         };
         // The full-width button handles focus and keyboard activation. The overlay
         // supplies a left-aligned, ellipsized title and a stable trailing counter.
@@ -318,13 +317,13 @@ fn group_header(
                     })
                     .size(13)
                     .text_color(t.muted_foreground);
-                    let icon = match group.id {
-                        "native-agent" => IconName::Sparkle,
-                        "scripted-mvp" => IconName::Flask,
-                        "scripted-fast" => IconName::Zap,
-                        _ => IconName::Cpu,
-                    };
-                    ui.icon(icon).size(15).text_color(if current {
+                    ui.icon(if collapsed {
+                        IconName::Folder
+                    } else {
+                        IconName::FolderOpen
+                    })
+                    .size(15)
+                    .text_color(if current {
                         t.accent
                     } else {
                         t.muted_foreground
@@ -340,7 +339,7 @@ fn group_header(
                 });
         });
         if group.enabled {
-            let label = t!("new-agent-chat", agent = &group.name);
+            let label = t!("new-project-chat", project = &group.name);
             if ui
                 .button(&label)
                 .icon(IconName::Plus)
@@ -545,6 +544,7 @@ fn status_label(status: &TaskStatus) -> Message<'static> {
         TaskStatus::ChecksRunning { .. } => t!("status-checks"),
         TaskStatus::ReviewerRunning { .. } => t!("status-reviewer"),
         TaskStatus::Paused { .. } => t!("status-paused"),
+        TaskStatus::AwaitingReply => t!("status-reply"),
         TaskStatus::AwaitingApproval => t!("status-awaiting"),
         TaskStatus::Merging => t!("status-merging"),
         TaskStatus::Merged { .. } => t!("status-merged"),
@@ -566,7 +566,7 @@ pub fn render_status_badge(ui: &mut Ui<'_>, status: &TaskStatus) {
         | TaskStatus::Merging => {
             badge.primary();
         }
-        TaskStatus::WaitingForDependency { .. } => {}
+        TaskStatus::AwaitingReply | TaskStatus::WaitingForDependency { .. } => {}
         TaskStatus::Paused { .. }
         | TaskStatus::Interrupted { .. }
         | TaskStatus::AwaitingApproval => {

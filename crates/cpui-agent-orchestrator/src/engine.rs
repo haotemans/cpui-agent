@@ -11,9 +11,8 @@ use cpui_agent_persistence::{
     PersistedWorkspace, SCHEMA_VERSION, WorkspaceSettings,
 };
 use cpui_agent_runtime::{
-    AdapterInfo, AdapterRegistry, AgentAdapter, AgentEvent, AgentProfile, AgentRole,
-    AgentTurnRequest, CheckEvidence, ExecutionControl, NativeAgentConfig, ReviewOutcome,
-    RuntimeError,
+    AdapterRegistry, AgentAdapter, AgentEvent, AgentRole, AgentTurnRequest, CheckEvidence,
+    ExecutionControl, NATIVE_AGENT_ID, NativeAgentConfig, ReviewOutcome, RuntimeError,
 };
 use cpui_agent_workspace::{WorkspaceService, WorktreeHandle};
 use thiserror::Error;
@@ -38,6 +37,20 @@ pub enum OrchestratorError {
     MissingWorktree(String),
     #[error("workspace error: {0}")]
     Workspace(#[from] cpui_agent_workspace::WorkspaceError),
+}
+
+// Bind inference to the model selected at send time, including while queued.
+// The only reviewer path left belongs to the isolated demonstration fixtures.
+struct BoundTask {
+    request: NewTaskRequest,
+    worker: Arc<dyn AgentAdapter>,
+    demo_reviewer: Option<Arc<dyn AgentAdapter>>,
+}
+
+impl BoundTask {
+    fn native(&self) -> bool {
+        self.demo_reviewer.is_none()
+    }
 }
 
 pub struct OrchestratorConfig {
@@ -166,14 +179,6 @@ impl Orchestrator {
         *guard = Some(wake);
     }
 
-    pub fn adapter_infos(&self) -> Vec<AdapterInfo> {
-        self.inner
-            .adapters
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .list_infos()
-    }
-
     pub fn sync_native_agent(
         &self,
         runtime_config: &NativeAgentConfig,
@@ -192,51 +197,6 @@ impl Orchestrator {
             meta.native_agent = persisted;
         }
         self.persist_all();
-    }
-
-    pub fn sync_agent_profiles(
-        &self,
-        runtime_profiles: &[AgentProfile],
-        persisted: Vec<PersistedAgentProfile>,
-    ) {
-        {
-            let mut reg = self
-                .inner
-                .adapters
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            reg.sync_profiles(runtime_profiles);
-        }
-        {
-            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
-            meta.agent_profiles = persisted;
-        }
-        self.persist_all();
-    }
-
-    pub fn register_adapter(&self, adapter: Arc<dyn AgentAdapter>) {
-        self.inner
-            .adapters
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .register(adapter);
-    }
-
-    pub fn remove_adapter(&self, id: &str) -> bool {
-        self.inner
-            .adapters
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-    }
-
-    pub fn agent_profiles(&self) -> Vec<PersistedAgentProfile> {
-        self.inner
-            .meta
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .agent_profiles
-            .clone()
     }
 
     pub fn native_agent_config(&self) -> PersistedNativeAgentConfig {
@@ -309,7 +269,67 @@ impl Orchestrator {
         tasks.get(task_id).cloned()
     }
 
+    fn bind(&self, request: NewTaskRequest) -> Result<BoundTask, OrchestratorError> {
+        let registry = self
+            .inner
+            .adapters
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let retired =
+            || OrchestratorError::InvalidInput("Archived agent. Start a new Yi chat.".into());
+        let worker = registry
+            .resolve(request.worker_adapter_id.as_deref())
+            .ok_or_else(retired)?;
+        let demo_reviewer = if worker.id() == NATIVE_AGENT_ID {
+            if request
+                .reviewer_adapter_id
+                .as_deref()
+                .is_some_and(|id| id != NATIVE_AGENT_ID && !id.is_empty())
+            {
+                return Err(retired());
+            }
+            None
+        } else {
+            let reviewer = registry
+                .resolve(Some(
+                    request
+                        .reviewer_adapter_id
+                        .as_deref()
+                        .unwrap_or("scripted-mvp"),
+                ))
+                .ok_or_else(retired)?;
+            if reviewer.id() == NATIVE_AGENT_ID {
+                return Err(retired());
+            }
+            Some(reviewer)
+        };
+        Ok(BoundTask {
+            request,
+            worker,
+            demo_reviewer,
+        })
+    }
+
+    fn bind_existing(&self, task_id: &str) -> Result<BoundTask, OrchestratorError> {
+        let task = self
+            .get_task(task_id)
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
+        self.bind(NewTaskRequest {
+            project_id: task.project_id,
+            repo_path: task.repo_path,
+            base_branch: task.base_branch,
+            title: task.title,
+            prompt: task.prompt,
+            check_command: task.check_command,
+            worker_adapter_id: Some(task.worker_adapter_id),
+            reviewer_adapter_id: Some(task.reviewer_adapter_id),
+            depends_on: task.depends_on,
+        })
+    }
+
     pub fn start_task(&self, req: NewTaskRequest) -> Result<String, OrchestratorError> {
+        let bound = self.bind(req)?;
+        let req = &bound.request;
         let task_id = {
             let mut seq = self
                 .inner
@@ -321,19 +341,12 @@ impl Orchestrator {
             id
         };
 
-        let (worker_adapter, reviewer_adapter) = {
-            let reg = self
-                .inner
-                .adapters
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            (
-                reg.resolve(req.worker_adapter_id.as_deref()),
-                reg.resolve(req.reviewer_adapter_id.as_deref()),
-            )
-        };
-        let worker_adapter_id = worker_adapter.id().to_string();
-        let reviewer_adapter_id = reviewer_adapter.id().to_string();
+        let worker_adapter_id = bound.worker.id().to_string();
+        let reviewer_adapter_id = bound
+            .demo_reviewer
+            .as_ref()
+            .map_or(NATIVE_AGENT_ID, |a| a.id())
+            .to_string();
         let depends_on = req
             .depends_on
             .as_deref()
@@ -386,11 +399,9 @@ impl Orchestrator {
             } else {
                 "Task queued"
             },
-            format!(
-                "Worker `{worker_adapter_id}`, reviewer `{reviewer_adapter_id}` on `{}` (base `{}`){dep_note}.",
-                req.repo_path.display(),
-                req.base_branch
-            ),
+            if bound.native(){req.repo_path.display().to_string()} else {
+                format!("Worker `{worker_adapter_id}`, reviewer `{reviewer_adapter_id}` on `{}` (base `{}`){dep_note}.", req.repo_path.display(), req.base_branch)
+            },
             None,
         );
 
@@ -422,7 +433,7 @@ impl Orchestrator {
         let orch = self.clone();
         let tid = task_id.clone();
         thread::spawn(move || {
-            orch.run_task_thread(&tid, req, control, None, 1, None);
+            orch.run_task_thread(&tid, bound, control, None, 1, None);
         });
 
         Ok(task_id)
@@ -515,14 +526,17 @@ impl Orchestrator {
             ));
         }
 
-        let (req, handle, next_attempt) = {
+        let bound = self.bind_existing(task_id)?;
+        let (handle, next_attempt) = {
             let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let task = tasks
                 .get_mut(task_id)
                 .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_string()))?;
             let allowed = matches!(
                 task.status,
-                TaskStatus::AwaitingApproval | TaskStatus::Failed { .. }
+                TaskStatus::AwaitingApproval
+                    | TaskStatus::AwaitingReply
+                    | TaskStatus::Failed { .. }
             );
             if !allowed {
                 return Err(OrchestratorError::InvalidState {
@@ -546,21 +560,10 @@ impl Orchestrator {
                 trimmed.clone(),
                 None,
             );
-            let req = NewTaskRequest {
-                project_id: task.project_id.clone(),
-                repo_path: task.repo_path.clone(),
-                base_branch: task.base_branch.clone(),
-                title: task.title.clone(),
-                prompt: task.prompt.clone(),
-                check_command: task.check_command.clone(),
-                worker_adapter_id: Some(task.worker_adapter_id.clone()),
-                reviewer_adapter_id: Some(task.reviewer_adapter_id.clone()),
-                depends_on: task.depends_on.clone(),
-            };
             let snap = task.clone();
             drop(tasks);
             self.emit_snapshot(&snap);
-            (req, handle, next_attempt)
+            (handle, next_attempt)
         };
 
         let control = ExecutionControl::new();
@@ -579,7 +582,7 @@ impl Orchestrator {
         thread::spawn(move || {
             orch.run_task_thread(
                 &tid,
-                req,
+                bound,
                 control,
                 Some(handle),
                 next_attempt,
@@ -591,7 +594,8 @@ impl Orchestrator {
     }
 
     pub fn resume_interrupted_task(&self, task_id: &str) -> Result<(), OrchestratorError> {
-        let (req, existing_wt, start_attempt) = {
+        let bound = self.bind_existing(task_id)?;
+        let (existing_wt, start_attempt) = {
             let mut tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let task = tasks
                 .get_mut(task_id)
@@ -622,21 +626,10 @@ impl Orchestrator {
                 },
                 None,
             );
-            let req = NewTaskRequest {
-                project_id: task.project_id.clone(),
-                repo_path: task.repo_path.clone(),
-                base_branch: task.base_branch.clone(),
-                title: task.title.clone(),
-                prompt: task.prompt.clone(),
-                check_command: task.check_command.clone(),
-                worker_adapter_id: Some(task.worker_adapter_id.clone()),
-                reviewer_adapter_id: Some(task.reviewer_adapter_id.clone()),
-                depends_on: task.depends_on.clone(),
-            };
             let snap = task.clone();
             drop(tasks);
             self.emit_snapshot(&snap);
-            (req, existing_wt, start_attempt)
+            (existing_wt, start_attempt)
         };
 
         let control = ExecutionControl::new();
@@ -653,7 +646,7 @@ impl Orchestrator {
         let orch = self.clone();
         let tid = task_id.to_string();
         thread::spawn(move || {
-            orch.run_task_thread(&tid, req, control, existing_wt, start_attempt, None);
+            orch.run_task_thread(&tid, bound, control, existing_wt, start_attempt, None);
         });
 
         Ok(())
@@ -758,6 +751,7 @@ impl Orchestrator {
             let allowed = matches!(
                 task.status,
                 TaskStatus::AwaitingApproval
+                    | TaskStatus::AwaitingReply
                     | TaskStatus::Failed { .. }
                     | TaskStatus::Interrupted { .. }
             );
@@ -810,7 +804,7 @@ impl Orchestrator {
     fn run_task_thread(
         &self,
         task_id: &str,
-        req: NewTaskRequest,
+        bound: BoundTask,
         control: ExecutionControl,
         existing_worktree: Option<WorktreeHandle>,
         start_attempt: u32,
@@ -818,7 +812,7 @@ impl Orchestrator {
     ) {
         let outcome = self.execute_workflow(
             task_id,
-            &req,
+            &bound,
             &control,
             existing_worktree,
             start_attempt,
@@ -875,12 +869,13 @@ impl Orchestrator {
     fn execute_workflow(
         &self,
         task_id: &str,
-        req: &NewTaskRequest,
+        bound: &BoundTask,
         control: &ExecutionControl,
         existing_worktree: Option<WorktreeHandle>,
         start_attempt: u32,
         initial_feedback: Option<String>,
     ) -> Result<(), WorkflowError> {
+        let req = &bound.request;
         if let Some(dep_id) = &req.depends_on {
             self.wait_for_dependency(task_id, dep_id, control)?;
             self.mutate_and_emit(task_id, |task| {
@@ -951,7 +946,7 @@ impl Orchestrator {
 
         self.run_attempts_loop(
             task_id,
-            req,
+            bound,
             &worktree,
             control,
             start_attempt,
@@ -1063,27 +1058,65 @@ impl Orchestrator {
         }
     }
 
+    fn finish_native(&self, task_id: &str, attempt: u32, changes: bool) {
+        self.mutate_and_emit(task_id, |task| {
+            task.review_summary = None;
+            task.status = if changes {
+                TaskStatus::AwaitingApproval
+            } else {
+                TaskStatus::AwaitingReply
+            };
+            if changes {
+                task.push_timeline(
+                    attempt,
+                    TimelineKind::Approval,
+                    "Ready for human review — approve to merge or reject to discard",
+                    String::new(),
+                    None,
+                );
+            }
+        });
+    }
+
+    fn native_context(&self, task_id: &str, request: &mut AgentTurnRequest) {
+        let Some(task) = self.get_task(task_id) else {
+            return;
+        };
+        request.changed_files = task.diff.files.iter().map(|f| f.path.clone()).collect();
+        request.history = task
+            .timeline
+            .iter()
+            .filter_map(|e| match e.kind {
+                TimelineKind::WorkerMessage => Some(("assistant".into(), e.detail.clone())),
+                TimelineKind::Approval if e.title == "Human requested targeted repair" => {
+                    Some(("user".into(), e.detail.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(check) = task.check_runs.last() {
+            request.last_check = Some(CheckEvidence {
+                command: check.command.clone(),
+                passed: check.passed,
+                exit_code: check.exit_code,
+                duration_ms: check.duration_ms,
+                stdout: check.stdout.clone(),
+                stderr: check.stderr.clone(),
+            });
+        }
+    }
+
     fn run_attempts_loop(
         &self,
         task_id: &str,
-        req: &NewTaskRequest,
+        bound: &BoundTask,
         worktree: &WorktreeHandle,
         control: &ExecutionControl,
         start_attempt: u32,
         initial_feedback: Option<String>,
     ) -> Result<(), WorkflowError> {
-        let (worker_adapter, reviewer_adapter) = {
-            let reg = self
-                .inner
-                .adapters
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            (
-                reg.resolve(req.worker_adapter_id.as_deref()),
-                reg.resolve(req.reviewer_adapter_id.as_deref()),
-            )
-        };
-
+        let req = &bound.request;
+        let worker_adapter = &bound.worker;
         let max_attempts = self
             .get_task(task_id)
             .map(|t| t.max_attempts)
@@ -1100,7 +1133,8 @@ impl Orchestrator {
                 task.status = TaskStatus::WorkerRunning { attempt };
             });
 
-            let worker_req = AgentTurnRequest {
+            let mut worker_req = AgentTurnRequest {
+                history: Vec::new(),
                 task_id: task_id.to_string(),
                 task_title: req.title.clone(),
                 prompt: req.prompt.clone(),
@@ -1113,6 +1147,9 @@ impl Orchestrator {
                 review_feedback: review_feedback.clone(),
             };
 
+            if bound.native() {
+                self.native_context(task_id, &mut worker_req);
+            }
             let resume_status = TaskStatus::WorkerRunning { attempt };
             let mut emit_worker = |ev: AgentEvent| {
                 self.record_agent_event(task_id, attempt, &resume_status, ev);
@@ -1135,6 +1172,10 @@ impl Orchestrator {
             self.persist_all();
 
             self.checkpoint_stage(task_id, "checks", Some(worktree), control)?;
+            if bound.native() && (req.check_command.trim().is_empty() || changed_files.is_empty()) {
+                self.finish_native(task_id, attempt, !changed_files.is_empty());
+                return Ok(());
+            }
 
             // Run real verification command inside worktree.
             self.mutate_and_emit(task_id, |task| {
@@ -1182,6 +1223,18 @@ impl Orchestrator {
             });
             self.persist_all();
 
+            let Some(reviewer_adapter) = &bound.demo_reviewer else {
+                self.checkpoint_stage(task_id, "checks", Some(worktree), control)?;
+                if check.passed {
+                    self.finish_native(task_id, attempt, true);
+                    return Ok(());
+                }
+                if attempt >= max_attempts {
+                    return Err(WorkflowError::Failed("Verification failed".into()));
+                }
+                review_feedback=Some("The configured check failed. Inspect last_check, fix the failure and verify the change.".into());
+                continue;
+            };
             self.checkpoint_stage(task_id, "reviewer", Some(worktree), control)?;
 
             // Reviewer turn.
@@ -1190,6 +1243,7 @@ impl Orchestrator {
             });
 
             let reviewer_req = AgentTurnRequest {
+                history: Vec::new(),
                 task_id: task_id.to_string(),
                 task_title: req.title.clone(),
                 prompt: req.prompt.clone(),

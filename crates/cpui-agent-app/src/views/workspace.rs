@@ -341,7 +341,6 @@ fn render_workspace_info(ui: &mut Ui<'_>, task: &TaskRecord) {
                     .map(|w| w.base_commit.as_str())
                     .unwrap_or("—");
                 let merge_commit = task.merge_commit.as_deref().unwrap_or("—");
-                let depends_on = task.depends_on.as_deref().unwrap_or("—");
 
                 ui.description_list().vertical().children(|d| {
                     d.item(t!("task-id")).text(&task.id);
@@ -351,11 +350,12 @@ fn render_workspace_info(ui: &mut Ui<'_>, task: &TaskRecord) {
                     d.item(t!("worktree-path")).text(&wt_path);
                     d.item(t!("base-commit")).text(base_commit);
                     d.item(t!("merge-commit")).text(merge_commit);
-                    d.item(t!("worker-adapter")).text(&task.worker_adapter_id);
-                    d.item(t!("reviewer-adapter"))
-                        .text(&task.reviewer_adapter_id);
-                    d.item(t!("depends-on")).text(depends_on);
-                    d.item(t!("workspace-check")).text(&task.check_command);
+                    if let Some(id) = &task.depends_on {
+                        d.item(t!("depends-on")).text(id);
+                    }
+                    if !task.check_command.is_empty() {
+                        d.item(t!("workspace-check")).text(&task.check_command);
+                    }
                     d.item(t!("prompt")).text(&task.prompt);
                 });
             });

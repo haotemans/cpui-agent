@@ -919,6 +919,7 @@ class PricingTests(unittest.TestCase):
             task_id: "task-001".to_string(),
             task_title: "Add discount cap and safe split_total".to_string(),
             prompt: "Cap discount and validate parts > 0".to_string(),
+            history: Vec::new(),
             role: AgentRole::Worker,
             attempt: 1,
             worktree_path: tmp.path().to_path_buf(),

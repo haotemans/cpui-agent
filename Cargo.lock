@@ -658,6 +658,7 @@ dependencies = [
  "cpui-agent-workspace",
  "cpui-test",
  "find-msvc-tools",
+ "serde_json",
  "tempfile",
 ]
 
@@ -669,6 +670,7 @@ dependencies = [
  "cpui-agent-runtime",
  "cpui-agent-workspace",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.27",
 ]
@@ -687,10 +689,13 @@ dependencies = [
 name = "cpui-agent-runtime"
 version = "0.1.0"
 dependencies = [
+ "cpui-agent-tools",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.27",
+ "ureq",
+ "url",
 ]
 
 [[package]]

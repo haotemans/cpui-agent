@@ -2,26 +2,34 @@
 
 Engineering guidelines and repository invariants for coding agents working on **易 (Yi)**.
 
-## 1. Purpose & Non-Negotiable Principles
+## 1. 产品方向 · 易自己的 Agent
 
-- **Desktop identity.** Use `易` in Simplified Chinese and `Yi` in English. Use `crates/cpui-agent-app/assets/yi.svg` as the source for the black and white fish. Reuse one fish rotated by 180 degrees about the shared center, swap the body and leaf colors, and preserve the contrasting rim on light and dark backgrounds. Show the icon once in the draggable CPUI title bar and the app name in its hover tooltip and accessible label. Keep the system window title localized for app switching. Use the integrated macOS title bar and keep window controls functional on Windows and Linux. Show the four main navigation destinations as icons with localized hover tooltips and accessible names. Group chats by worker adapter ID. Keep the reviewer in the worker’s chat. Order each group by latest activity and keep disabled agents’ history readable. Keep drafts separate per project and worker, and follow-ups separate per task. Start with the tools pane closed and keep the chat title’s status badge localized. The 256 px `icon.png` must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
+- **一个易，一个会话。** 易是极简的原生编程智能体。左侧按最近活动排列项目和会话，中间持续对话，按需打开差异、检查和底部终端。日常工作只需要选择模型和项目。避免增加智能体市场、安装器、独立看板或强制的执行者与审查者配对。
+- **模型自由接入。** 模型连接只负责推理。允许用户指定协议、服务地址、模型 ID 和凭据来源，兼容本地模型和远程服务。新增模型通过 HTTP 协议层接入。禁止扫描、安装、注册、调用第三方 Agent、外部 Agent CLI 或 JSONL 代理。密钥仅从指定的环境变量读取或在当前进程内保存，禁止写入工作区、日志、提示或快照。切换服务地址时不得携带旧服务的密钥。
+- **执行权属于易。** 会话历史、提示、工具选择、文件读写、搜索、检查、修复和权限由易管理。限制文件操作在当前隔离工作树内。检查命令由用户明确指定，模型不能通过工具自行启动任意命令。保留人工批准合并。离线演示仅用于明确选择的示例项目和测试，未配置或调用失败时给出真实提示，禁止静默回退到演示或其他智能体。
+- **同一个 Shell，双向接力。** 终端接力与聊天使用同一套原生智能体和模型设置。人可以随时接回，目录、环境和前台程序保留。自动输入只允许在空闲提示符执行受限的低风险命令，其他命令交给人逐条批准。要求口令、验证码或选择时暂停。禁止把原始按键和凭据交给模型。
+- **历史兼容。** 旧版会话、差异和工作树应继续可读。旧版第三方 Agent 配置只作为惰性兼容数据保留，不得重新启用。
+
+### Desktop and development invariants
+
+- **Desktop identity.** Use `易` in Simplified Chinese and `Yi` in English. Use `crates/cpui-agent-app/assets/yi.svg` as the source for the black and white fish. Reuse one fish rotated by 180 degrees about the shared center, swap the body and leaf colors, and preserve the contrasting rim on light and dark backgrounds. Show the icon once in the draggable CPUI title bar and the app name in its hover tooltip and accessible label. Keep the system window title localized for app switching. Use the integrated macOS title bar and keep window controls functional on Windows and Linux. Keep navigation icon-only, with localized hover tooltips and accessible names. Keep new drafts separate by project and follow-ups separate per chat. Start with the tools pane closed and keep the chat title’s status badge localized. The 256 px `icon.png` must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
 
 - **Cloud builds only.** Never compile on the local machine. Build and test in the cloud, then download the matching executable for local debugging (see §5).
 - **CPUI-first:** Build all desktop UI (workspace shell, session views, task timeline, diff review, approval UI) with **`cpui` (`0.4.3`)**, the Rust CPU-rendered immediate-mode UI framework. Never substitute Electron, WebView, Tauri, GPUI, iced, or egui.
 - **Human-in-the-loop merges:** Never auto-merge agent changes into a base branch. `approve_and_merge` and `reject_task` must remain explicit user-triggered actions, and merges into a dirty base repository must fail cleanly with `WorkspaceError::MainRepoDirty` (returning the task to `AwaitingApproval` so worktree edits are not lost).
 - **Isolated Git worktrees:** Give each task its own branch (`cpui-agent/<task_id>`) and external worktree (`<data_dir>/worktrees/<task_id>`) so the base repository working tree stays clean and parallel tasks never overwrite each other.
-- **Provider-agnostic runtime:** Keep the desktop UI decoupled from any single coding agent or model provider. Implement new runtimes behind `AgentAdapter` in `cpui-agent-runtime` using the Pi-compatible streaming `AgentEvent` protocol, and run them through `cpui-agent-orchestrator`.
+- **Native runtime.** Keep Yi’s own decision loop in `cpui-agent-runtime`, deliver `AgentEvent` updates through `cpui-agent-orchestrator` and share model inference with terminal handoff.
 
 ## 2. Workspace Layout & Dependency Boundaries
 
 | Crate | Path | Responsibility |
 | --- | --- | --- |
-| `cpui-agent-runtime` | `crates/cpui-agent-runtime` | `AgentAdapter` trait, `AgentRole` (`Worker` / `Reviewer`), streaming `AgentEvent` protocol, `prompt` (4-part adaptive brief, `ModelCapabilityTier`, `NativeStance`), `NativeAgentAdapter` (`LeadAdvisor` / `Deputy`), `CliAgentAdapter`, `catalog` (BYO-Agent detect/probe/install), `AdapterRegistry` / `AdapterInfo`, `ExecutionControl`, `ScriptedAdapter`, `ProcessJsonlAdapter`, and `TerminalPlanner` for one proposed action per CLI call. |
+| `cpui-agent-runtime` | `crates/cpui-agent-runtime` | Native Yi agent loop, worktree file tools, model connections, terminal proposals, cancellation, and explicit offline fixtures. |
 | `cpui-agent-workspace` | `crates/cpui-agent-workspace` | `WorkspaceService` trait, `GitWorkspaceManager` (repo inspection, external worktree lifecycle, diff inspection, merge, discard), and `DemoRepoFixture` (`mini-pricing`). |
 | `cpui-agent-persistence` | `crates/cpui-agent-persistence` | Atomic local JSON store (`JsonFileStore` -> `workspace.json`), backward-compatible `PersistedWorkspace` schema (`SCHEMA_VERSION`, `#[serde(default)]` for new fields including `agent_profiles` and `native_agent`), settings (`language`, `max_concurrency`), and interruption recovery (`mark_inflight_tasks_interrupted`). |
 | `cpui-agent-tools` | `crates/cpui-agent-tools` | GUI-free shared terminal (`portable-pty`, `vt100`, handoff and approval controller), **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + `native-tls`, HTML-to-Reader parser, `@eN` semantic element refs, form submission, JSON pretty-print, token-budgeted AI snapshots). |
-| `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Multi-session background `Orchestrator` with concurrency slot scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG `depends_on` waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, human `request_repair` steering, `resume_interrupted_task`, real check execution, and persistence sync. |
-| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`, `--demo-chats`, `--terminal`), views (`titlebar`, `sidebar`, `chat`, `workspace`, `patch`, `board`, `agents`, `terminal`, `shell`, `browser`), and headless `cpui-test` UI integration tests. |
+| `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Background task execution, per-turn configuration, optional checks and repair, approval, cancellation, recovery and persistence. |
+| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`, `--demo-chats`, `--terminal`), views (`titlebar`, `sidebar`, `chat`, `workspace`, `patch`, `models`, `terminal`, `shell`, `browser`), and headless `cpui-test` UI integration tests. |
 
 **Strict layering rule:** `cpui-agent-runtime`, `cpui-agent-workspace`, `cpui-agent-persistence`, `cpui-agent-tools`, and `cpui-agent-orchestrator` MUST NOT depend on `cpui`, `cpui-test`, or any GUI/display crate. `cpui-agent-app` consumes orchestrator and workbench state via `mpsc` channels (`OrchestratorEvent` / `WorkbenchEvent`) and `Waker::wake()`.
 
@@ -34,10 +42,10 @@ Engineering guidelines and repository invariants for coding agents working on **
 - **Borrowing & widget keys:**
   - Read `let t = ui.theme();` before starting a widget builder chain that borrows `ui`.
   - Use block bodies (`|ui| { ... }`) for closures that only declare widgets.
-  - Wrap dynamic or reorderable list rows (sessions, timeline entries, diff lines, check runs, Kanban cards) in `ui.key(id, |ui| { ... })` so focus, scroll, and identity stay attached to the right item.
+  - Wrap dynamic or reorderable list rows (sessions, timeline entries, diff lines, check runs) in `ui.key(id, |ui| { ... })` so focus, scroll, and identity stay attached to the right item.
 - **Theming & styling:** Use theme tokens (`t.surface`, `t.muted`, `t.border`, `t.accent`, `t.success`, `t.warning`, `t.danger`) and `Color::mix(...)` instead of hardcoded light/dark colors so both Slate Light and Dark themes remain readable. Color icons with `.text_color(...)` (not `.color(...)`).
-- **Desktop languages:** Default to Simplified Chinese (`zh-CN`) for new and legacy workspaces. Keep English (`en-US`) available through the globe in the title bar and persist `settings.language`. Add matching Fluent messages under `crates/cpui-agent-app/locales/` for both languages. Keep stored user content, command output, diffs, and external agent replies unchanged.
-- **Accessible & unambiguous names:** Keep interactive widget labels unique and descriptive on screen so assistive technology and `cpui_test::Harness::get(Role::..., name)` remain unambiguous (include task IDs in per-card Fleet Board actions such as `Inspect task-001`, `Approve task-001`, `Resume task-001`, and avoid duplicate button labels across toolbar, board, and sidebar).
+- **Desktop languages:** Default to Simplified Chinese (`zh-CN`) for new and legacy workspaces. Keep English (`en-US`) available through the globe in the title bar and persist `settings.language`. Add matching Fluent messages under `crates/cpui-agent-app/locales/` for both languages. Keep stored user content, command output, diffs, and model replies unchanged.
+- **Accessible & unambiguous names:** Keep interactive widget labels unique and descriptive on screen so assistive technology and `cpui_test::Harness::get(Role::..., name)` remain unambiguous across the toolbar, chat, terminal, model settings and sidebar.
 
 ## 4. Workspace, Runtime & Persistence Invariants
 
@@ -47,12 +55,12 @@ Engineering guidelines and repository invariants for coding agents working on **
 - **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
 - **Windows desktop & subprocess hygiene:**
   - Keep `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` at the top of `crates/cpui-agent-app/src/main.rs` so release `.exe` builds launch without a console window.
-  - Set `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows background subprocesses (`run_git`, `run_check_command`, `ProcessJsonlAdapter`) so spawning Git, checks, or CLI agents never flashes console windows.
+  - Set `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows background subprocesses (`run_git`, `run_check_command`) so spawning Git or checks never flashes console windows.
   - Use `cpui_agent_workspace::PYTHON_BIN` / `default_demo_check_command()` (`python` on Windows, `python3` on Unix) instead of hardcoding `python3`.
   - Keep `JsonFileStore::default_data_dir()` using `%LOCALAPPDATA%\cpui-agent` (with `%APPDATA%` / `%USERPROFILE%` fallbacks) on Windows and XDG/`$HOME/.local/share/cpui-agent` on Unix.
-- **Interactive terminals.** Keep each live PTY in the bottom panel, scoped to one chat or project and worker draft. Open in the selected worktree, or explicitly choose the project root. Never silently switch a missing worktree to the app data folder or another checkout. Preserve the shell and foreground program across handoff. Store terminal contents, goals, approvals and scrollback in memory only.
+- **Interactive terminals.** Keep each live PTY in the bottom panel, scoped to one chat or project draft. Open in the selected worktree, or explicitly choose the project root. Never silently switch a missing worktree to the app data folder or another checkout. Preserve the shell and foreground program across handoff. Store terminal contents, goals, approvals and scrollback in memory only.
 - **Terminal handoff.** Require the user to start delegation. A planner receives bounded redacted screen text and can propose one action at a time. Only the active, visible terminal may submit it. Revoke access on human input, takeover, hiding or switching. Validate ownership and output version again at the write boundary. Limit automatic input to the reviewed grammar at an empty shell prompt. Pause on sensitive prompts and require one explicit approval for any other proposed line. Keep the one-shot Commands policy separate from interactive PTY input. Use real PTYs and deterministic planners in cloud tests without calling model services.
-- **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` (or terminate child processes on cancel in `ProcessJsonlAdapter`) so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
+- **Responsive lifecycle control:** The native agent must call `ExecutionControl::checkpoint` between actions and discard cancelled inference results so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
 - **Atomic persistence & recovery:** Serialize snapshot creation and publication within an orchestrator. Write each save to its own temporary file beside `workspace.json` and atomically replace the destination. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
 
 ## 5. Cloud Builds & Local Debugging

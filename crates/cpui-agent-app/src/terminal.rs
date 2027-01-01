@@ -3,16 +3,16 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use cpui_agent_runtime::terminal::TerminalPlanner;
-use cpui_agent_tools::terminal::{Control, Planner, Terminal, Wake};
+use cpui_agent_runtime::{NativeAgentAdapter, NativeAgentConfig};
+use cpui_agent_tools::terminal::{Control, Terminal, Wake};
 use cpui_agent_tools::{ShellBlock, ShellPolicyMode, ShellScope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Context {
     Chat(String),
-    Draft(Option<String>, String),
+    Draft(Option<String>),
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,37 +20,6 @@ pub enum Mode {
     #[default]
     Live,
     Commands,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Provider {
-    #[default]
-    Codex,
-    Claude,
-    Demo,
-}
-
-impl Provider {
-    pub fn planner(self) -> Planner {
-        let backend = match self {
-            Self::Codex => TerminalPlanner::Codex,
-            Self::Claude => TerminalPlanner::Claude,
-            Self::Demo => {
-                // Intentionally fixed commands for the opt-in offline walkthrough.
-                // This is not a fallback when a real agent fails.
-                let count = AtomicUsize::new(0);
-                return Arc::new(move |_, _| {
-                    Ok(match count.fetch_add(1, Ordering::SeqCst) {
-                        0 => r#"{"action":"line","command":"pwd"}"#,
-                        1 => r#"{"action":"line","command":"echo yi-terminal-ready"}"#,
-                        _ => r#"{"action":"done","message":"yi-terminal-ready"}"#,
-                    }
-                    .to_owned())
-                });
-            }
-        };
-        Arc::new(move |prompt, flag| backend.propose(prompt, flag))
-    }
 }
 
 #[derive(Default)]
@@ -88,7 +57,6 @@ pub struct Tab {
     pub id: usize,
     pub initial_dir: PathBuf,
     pub live: Terminal,
-    pub provider: Provider,
     pub goal: String,
     pub editing: bool,
     pub confirm_close: bool,
@@ -124,8 +92,13 @@ impl Tab {
         self.paste = None;
     }
 
-    pub fn begin(&mut self) {
-        if self.live.hand_off(&self.goal, self.provider.planner()) {
+    pub fn begin(&mut self, config: &NativeAgentConfig) {
+        if config.connection.ready().is_ok()
+            && self.live.hand_off(
+                &self.goal,
+                NativeAgentAdapter::new(config.clone()).terminal_planner(),
+            )
+        {
             self.editing = false;
             self.focus_prompt = true;
         }
@@ -187,7 +160,7 @@ impl Group {
         }
     }
 
-    pub fn open(&mut self, path: PathBuf, provider: Provider, wake: Wake, goal: Option<String>) {
+    pub fn open(&mut self, path: PathBuf, wake: Wake, goal: Option<String>) {
         self.next += 1;
         let live = Terminal::start(path.clone(), 12, 96, wake);
         let editing = goal.is_some();
@@ -195,7 +168,6 @@ impl Group {
             id: self.next,
             initial_dir: path,
             live,
-            provider,
             goal: goal.unwrap_or_default(),
             editing,
             confirm_close: false,

@@ -89,6 +89,8 @@ pub struct AgentTurnRequest {
     pub task_id: String,
     pub task_title: String,
     pub prompt: String,
+    #[serde(default)]
+    pub history: Vec<(String, String)>,
     pub role: AgentRole,
     pub attempt: u32,
     pub worktree_path: PathBuf,
