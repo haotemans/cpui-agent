@@ -287,7 +287,11 @@ fn error_detail(error: &str) -> String {
     if error == "main repository has uncommitted changes; commit or stash them before merging" {
         t!("detail-dirty").to_string()
     } else {
-        error.to_owned()
+        super::model_error(
+            error
+                .strip_prefix("adapter execution failed: ")
+                .unwrap_or(error),
+        )
     }
 }
 
@@ -297,7 +301,7 @@ pub fn notification(message: &str) -> String {
             return t!("toast-approval", id = id).to_string();
         }
         if let Some((id, error)) = task.split_once(" failed: ") {
-            return t!("toast-failed", id = id, error = error).to_string();
+            return t!("toast-failed", id = id, error = error_detail(error)).to_string();
         }
     }
     if let Some(id) = message.strip_prefix("Cancelled ") {

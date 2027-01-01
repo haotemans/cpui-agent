@@ -53,7 +53,7 @@ pub fn render_models(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                 .w_fill();
                         }
                         Err(message) => {
-                            ui.text(model_error(message))
+                            ui.text(crate::i18n::model_error(message))
                                 .text_color(t.danger)
                                 .text_sm()
                                 .w_fill();
@@ -264,19 +264,5 @@ fn form(models: &mut Models, ui: &mut Ui<'_>) {
             .aria_label(t!("model-notes"))
             .placeholder(t!("model-notes-hint"))
             .w_fill();
-    }
-}
-
-fn model_error(error: &str) -> String {
-    match error {
-        "Invalid model endpoint" | "Model endpoint changed" => {
-            t!("model-endpoint-error").to_string()
-        }
-        "Invalid model ID" => t!("model-id-error").to_string(),
-        "Invalid key variable" | "Model key variable is empty" => t!("model-env-error").to_string(),
-        "Invalid model key" | "Enter the session key again" => t!("model-key-error").to_string(),
-        "Model connection failed" => t!("model-unreachable").to_string(),
-        "Invalid model response" => t!("model-bad-response").to_string(),
-        _ => error.to_owned(),
     }
 }

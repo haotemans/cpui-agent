@@ -451,7 +451,10 @@ fn status(ui: &mut Ui<'_>, tab: &mut Tab) {
         Control::Stale => (t!("term-stale").to_string(), t.warning),
         Control::Sensitive => (t!("term-private").to_string(), t.warning),
         Control::Limit => (t!("term-limit").to_string(), t.warning),
-        Control::Error(err) => (t!("term-failed", error = err).to_string(), t.danger),
+        Control::Error(err) => (
+            t!("term-failed", error = crate::i18n::model_error(err)).to_string(),
+            t.danger,
+        ),
         Control::Approval(_) => return,
     };
     let active = tab.live.control().delegated();

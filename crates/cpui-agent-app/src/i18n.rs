@@ -51,6 +51,30 @@ pub fn task_error_message(error: OrchestratorError) -> Message<'static> {
     }
 }
 
+pub(crate) fn model_error(error: &str) -> String {
+    match error {
+        "Invalid model endpoint" | "Model endpoint changed" => {
+            t!("model-endpoint-error").to_string()
+        }
+        "Invalid model ID" => t!("model-id-error").to_string(),
+        "Invalid key variable" | "Model key variable is empty" => t!("model-env-error").to_string(),
+        "Invalid model key" | "Enter the session key again" => t!("model-key-error").to_string(),
+        "Model connection failed" => t!("model-unreachable").to_string(),
+        "Invalid model response" => t!("model-bad-response").to_string(),
+        "HTTP 401" | "HTTP 403" => format!("{error} · {}", t!("model-unauthorized")),
+        "HTTP 404" => format!("{error} · {}", t!("model-not-found")),
+        "HTTP 429" => format!("{error} · {}", t!("model-rate-limit")),
+        "Model response contains credentials" => t!("model-blocked").to_string(),
+        "Model request interrupted" | "Agent disconnected" => t!("model-interrupted").to_string(),
+        "Invalid Yi action" | "Empty Yi answer" | "Invalid terminal action" => {
+            t!("model-invalid-action").to_string()
+        }
+        "Yi reached its action limit" => t!("model-step-limit").to_string(),
+        "Verification failed" => t!("model-check-failed").to_string(),
+        _ => error.to_owned(),
+    }
+}
+
 pub fn browser_error(error: &BrowserError) -> String {
     match error {
         BrowserError::InvalidUrl(detail) => {

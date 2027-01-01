@@ -68,6 +68,13 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     );
     ui.click(Role::RadioButton, "模型设置");
     assert!(ui.find(Role::Button, "测试连接").is_some());
+    ui.app.models.result = Some(Err("HTTP 401".into()));
+    ui.frame();
+    assert!(
+        ui.find(Role::Label, "HTTP 401 · 请检查密钥和模型访问权限。")
+            .is_some()
+    );
+    ui.app.models.result = None;
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
     ui.click(Role::RadioButton, "会话");
