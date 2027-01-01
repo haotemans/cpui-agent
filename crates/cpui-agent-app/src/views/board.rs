@@ -4,7 +4,6 @@ use cpui_agent_orchestrator::{FleetSummary, TaskRecord, TaskStatus};
 use crate::app::{CONCURRENCY_OPTIONS, CpuiAgentApp, PendingToast, tinted};
 use crate::i18n::choices;
 use crate::views::sidebar::render_status_badge;
-use cpui_agent_runtime::NativeStance;
 
 pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
@@ -17,7 +16,6 @@ pub fn render_board(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         .bg(t.background)
         .children(|ui| {
             render_fleet_controls(app, ui, &summary);
-            render_task_launcher(app, ui);
 
             if app.tasks.is_empty() {
                 ui.column()
@@ -173,95 +171,6 @@ fn render_fleet_controls(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, summary: &Flee
             {
                 let _ = app.launch_demo_fleet();
             }
-        });
-}
-
-fn render_task_launcher(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
-    let t = ui.theme();
-    let has_project = app.selected_project().is_some();
-
-    let adapter_opts: Vec<(String, String)> = app
-        .adapter_infos
-        .iter()
-        .map(|a| {
-            let label = match a.id.as_str() {
-                "scripted-mvp" => t!("adapter-mvp").to_string(),
-                "scripted-fast" => t!("adapter-fast").to_string(),
-                "native-agent" => match app.native_agent_config.stance {
-                    NativeStance::LeadAdvisor => t!("adapter-advisor").to_string(),
-                    NativeStance::Deputy => t!("adapter-deputy").to_string(),
-                },
-                _ => a.display_name.clone(),
-            };
-            (a.id.clone(), label)
-        })
-        .collect();
-
-    let mut dep_opts: Vec<(Option<String>, String)> =
-        vec![(None, t!("dependency-none").to_string())];
-    for task in app.tasks.iter().rev() {
-        let short: String = task.title.chars().take(24).collect();
-        dep_opts.push((
-            Some(task.id.clone()),
-            t!("dependency-label", id = &task.id, title = short).to_string(),
-        ));
-    }
-
-    ui.column()
-        .w_fill()
-        .p(12)
-        .gap(8)
-        .bg(t.surface)
-        .border(1, t.border)
-        .rounded_lg()
-        .children(|ui| {
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text_input(&mut app.task_title_input)
-                    .placeholder(t!("task-title"))
-                    .w_fill()
-                    .small();
-                ui.text_input(&mut app.check_command_input)
-                    .placeholder(t!("check-command"))
-                    .mono()
-                    .w_fill()
-                    .small();
-            });
-
-            ui.row()
-                .w_fill()
-                .gap(8)
-                .items_center()
-                .flex_wrap()
-                .children(|ui| {
-                    ui.text(t!("worker")).text_sm().muted();
-                    ui.select(&mut app.selected_worker_adapter, &adapter_opts)
-                        .w(210)
-                        .small();
-
-                    ui.text(t!("reviewer")).text_sm().muted();
-                    ui.select(&mut app.selected_reviewer_adapter, &adapter_opts)
-                        .w(210)
-                        .small();
-
-                    ui.text(t!("depends")).text_sm().muted();
-                    ui.select(&mut app.selected_dependency_task, &dep_opts)
-                        .w(190)
-                        .small();
-
-                    ui.spacer();
-
-                    let disabled = !has_project || app.task_title_input.trim().is_empty();
-                    if ui
-                        .button(t!("start-task"))
-                        .icon(IconName::Play)
-                        .primary()
-                        .small()
-                        .disabled(disabled)
-                        .clicked()
-                    {
-                        let _ = app.start_task_from_composer();
-                    }
-                });
         });
 }
 

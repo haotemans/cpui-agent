@@ -23,7 +23,11 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert_eq!(ui.app.language, UiLanguage::SimplifiedChinese);
     assert!(ui.find(Role::Button, "打开仓库").is_some());
     assert!(ui.find(Role::Button, "运行演示").is_some());
-    assert!(ui.app.task_title_input.contains("折扣上限"));
+    assert!(ui.find(Role::Button, "新会话").is_some());
+    assert!(ui.find(Role::Button, "发送任务").is_some());
+    assert!(ui.find(Role::Tab, "差异").is_some());
+    assert!(ui.app.task_title_input.is_empty());
+    assert!(ui.app.task_prompt_input.is_empty());
 
     ui.click(Role::Button, "打开仓库");
     assert_eq!(
@@ -35,7 +39,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.find(Role::Button, "扫描已安装的智能体").is_some());
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
-    ui.click(Role::RadioButton, "AI 终端");
+    ui.click(Role::RadioButton, "会话");
+    ui.click(Role::Tab, "终端");
     ui.app.shell_command_input = "git push --force --dry-run origin main".into();
     ui.frame();
     ui.click(Role::Button, "运行命令");
@@ -54,7 +59,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.app.shell_blocks.is_empty());
     ui.click(Role::Button, "Dismiss");
     assert!(ui.app.shell_pending_approval.is_none());
-    assert!(ui.app.task_title_input.starts_with("Add discount"));
+    assert!(ui.app.task_title_input.is_empty());
+    assert!(ui.app.task_prompt_input.is_empty());
     assert_eq!(store.load().unwrap().settings.language, UiLanguage::English);
     drop(ui);
 

@@ -4,7 +4,7 @@
 
 CPUI Agent aims to bring the composable coding-agent experience of Pi into a desktop environment inspired by Orca and T3 Code. It is designed around multiple agents working in parallel, not just a chat window around one CLI.
 
-> Status: Multi-agent orchestration desktop implemented and verified on **CPUI 0.4.3** — featuring a 3-column Fleet Board, **CPUI Native Agent** (`Lead Advisor` / `Deputy`) with capability-calibrated 4-part adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`), plug-and-play **BYO-Agent Hub**, built-in pure-Rust **AI Shell** & **AI Browser**, concurrency scheduler, DAG dependency chaining, real Git worktrees, and atomic local JSON persistence.
+The desktop opens in **Chat**. Project sessions, the conversation and the selected task's files share one window. **Fleet Board** gives you a separate overview of active tasks, reviews and history.
 
 ## CPUI-first implementation
 
@@ -22,12 +22,22 @@ CPUI is the required foundation of the desktop application, not merely its name 
 
 | Crate | Layer | Responsibility |
 | --- | --- | --- |
-| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 shell with top-bar switcher (`Fleet Board`, `Session Detail`, `Agents`, `AI Shell`, `AI Browser`), multi-project switcher, sidebar filters, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Shell, AI Browser, and `cpui-test` UI tests |
+| `crates/cpui-agent-app` | CPUI desktop shell | CPUI 0.4.3 chat workspace with a project sidebar, task conversation, diff and terminal pane, Fleet Board, BYO-Agent Hub, Native Agent adaptive prompt preview, AI Browser and `cpui-test` UI tests |
 | `crates/cpui-agent-runtime` | Agent runtime | `AgentAdapter` trait, `AgentEvent` protocol, `prompt` (4-part adaptive brief & `ModelCapabilityTier`), `NativeAgentAdapter` (`LeadAdvisor` / `Deputy`), `CliAgentAdapter`, `ProcessJsonlAdapter`, BYO-Agent `catalog` (detect/probe/install), `AdapterRegistry`, and `ScriptedAdapter` |
 | `crates/cpui-agent-tools` | AI workbench tools | GUI-free pure-Rust **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + native TLS, HTML-to-Reader parser, `@eN` interactive refs, form submission, JSON pretty-print, token-budgeted snapshots) |
 | `crates/cpui-agent-orchestrator` | Orchestrator | Multi-session concurrency scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG dependency waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, `request_repair` human steering, `resume_interrupted_task`, real check execution, and explicit merge/reject |
 | `crates/cpui-agent-workspace` | Workspace | Real Git worktree creation/isolation, diff inspection (`git diff` + intent-to-add), merge/discard lifecycle, and `DemoRepoFixture` (`mini-pricing`) |
 | `crates/cpui-agent-persistence` | Persistence | Backward-compatible atomic local JSON store (`workspace.json`) with `settings.language`, `max_concurrency`, role adapter IDs, `depends_on`, `agent_profiles`, `native_agent`, and in-flight interruption recovery |
+
+## Working in Chat
+
+- **Left** — Open a Git repository, search chats, or click **+** beside a project to start a task there. Each chat is one existing orchestrator task with its own worktree.
+- **Center** — Describe a change and choose a worker. **Task settings** contains the optional title, check command, reviewer and dependency. Click **Start Task** or press Ctrl+Enter (Cmd+Enter on macOS). The first line becomes the title if you leave it blank. **Show timeline** reveals the full event and tool history.
+- **Right** — Browse the unified **Diff** or choose one file. **Terminal** runs guarded commands and can attach output to a draft. Check the displayed directory before running a command. **Checks** and **Details** show verification output, branches and worktree paths.
+
+Drag either divider to resize the panes. The outer toolbar buttons hide or restore them. On narrow windows, opening one side hides the other.
+
+You can draft feedback while the worker runs. Once review completes, use **Request Repair** to continue in the same worktree. Merging or discarding still requires an explicit decision. Drafts are kept in memory while you switch between projects and tasks.
 
 ## Quick start
 

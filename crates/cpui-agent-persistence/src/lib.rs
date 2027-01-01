@@ -190,7 +190,7 @@ impl Default for WorkspaceSettings {
         Self {
             language: UiLanguage::default(),
             appearance: "system".to_string(),
-            sidebar_width: 300.0,
+            sidebar_width: 248.0,
             step_delay_ms: 200,
             max_concurrency: default_max_concurrency(),
         }
