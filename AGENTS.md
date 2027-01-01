@@ -4,7 +4,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 
 ## 1. Purpose & Non-Negotiable Principles
 
-- **Desktop identity.** Use `易` in Simplified Chinese and `Yi` in English. Use `crates/cpui-agent-app/assets/yi.svg` as the source for the yin and yang fish. Reuse one path rotated by 180 degrees about the shared center. Keep the window and welcome mark upright. Only the selected conversation's toolbar icon turns with the worker or reviewer, with a localized accessible name. The 256 px `icon.png` must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
+- **Desktop identity.** Use `易` in Simplified Chinese and `Yi` in English. Use `crates/cpui-agent-app/assets/yi.svg` as the source for the abstract yin and yang mark. Reuse one folded stroke rotated by 180 degrees about the shared center, preserving the transparent diagonal gap at all sizes. Keep the window and welcome mark upright. Only the selected conversation's toolbar icon turns with the worker or reviewer, with a localized accessible name. The 256 px `icon.png` must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
 
 - **Cloud builds only.** Never compile on the local machine. Build and test in the cloud, then download the matching executable for local debugging (see §5).
 - **CPUI-first:** Build all desktop UI (workspace shell, session views, task timeline, diff review, approval UI) with **`cpui` (`0.4.3`)**, the Rust CPU-rendered immediate-mode UI framework. Never substitute Electron, WebView, Tauri, GPUI, iced, or egui.

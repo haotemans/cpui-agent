@@ -1,16 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
      width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
   <title id="title">易 · Yi</title>
-  <desc id="desc">阴阳双鱼共用一个圆心，彼此旋转半周重合，鱼眼反色。</desc>
+  <desc id="desc">青蓝两笔绕同一中心相差半周，折尾相扣，斜向留白贯穿其间。</desc>
   <defs>
-    <g id="fish">
-      <path d="M0 -116 A116 116 0 0 1 0 116 A58 58 0 0 0 0 0 A58 58 0 0 1 0 -116Z"/>
-      <circle cy="-58" r="18" fill="currentColor"/>
+    <linearGradient id="bright" x1="1" y1="0.1" x2="0" y2="0.75">
+      <stop stop-color="#00DABC"/>
+      <stop offset="1" stop-color="#007DAB"/>
+    </linearGradient>
+    <linearGradient id="deep" x1="1" y1="0.1" x2="0" y2="0.75">
+      <stop stop-color="#548AFF"/>
+      <stop offset="1" stop-color="#3531D7"/>
+    </linearGradient>
+    <g id="stroke">
+      <path d="M64 84 C40 74 20 44 14 16 C68 16 100 46 144 46
+               C180 46 214 32 242 14 Q229 61 187 81 L58 143 Q28 157 16 181 C16 142 34 108 64 84Z"/>
+      <path fill="#11154c" opacity=".28"
+            d="M64 84 C40 74 20 44 14 16 C68 16 100 46 144 46 C112 49 85 67 64 84Z"/>
     </g>
   </defs>
-  <g transform="translate(128 128)">
-    <circle r="119" fill="#101820" stroke="#838482" stroke-width="6"/>
-    <use id="yang" xlink:href="#fish" fill="#fffaf0" color="#101820"/>
-    <use id="yin" xlink:href="#fish" fill="#101820" color="#fffaf0" transform="rotate(180)"/>
-  </g>
+  <use id="yang" xlink:href="#stroke" fill="url(#bright)"/>
+  <use id="yin" xlink:href="#stroke" fill="url(#deep)" transform="rotate(180 128 128)"/>
 </svg>

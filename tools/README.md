@@ -47,7 +47,7 @@ Run all compilation and build-dependent checks in the cloud. For local debugging
 
 ### Windows desktop resources
 
-The editable Yi mark is `crates/cpui-agent-app/assets/yi.svg`. The same fish path is used twice around (128, 128), with a half turn and inverted colors. The CPUI window and workspace use the 256 px `icon.png`. The toolbar caches quarter turns of this bitmap for worker and reviewer handoffs. The Windows cloud build embeds the corresponding multi-size `icon.ico` and the Cargo package version in the executable via `assets/windows.rc`. MSVC uses the Windows SDK resource compiler. The Linux cross-build script sets `WINDRES` to the MinGW-w64 resource compiler by default.
+The editable Yi mark is `crates/cpui-agent-app/assets/yi.svg`. The two strokes reuse one SVG group. The blue stroke is a half turn of the teal stroke about (128, 128). Keep the gap between them transparent at every size. The CPUI window and workspace use the 256 px `icon.png`. The toolbar caches quarter turns of this bitmap for worker and reviewer handoffs. The Windows cloud build embeds the corresponding multi-size `icon.ico` and the Cargo package version in the executable via `assets/windows.rc`. MSVC uses the Windows SDK resource compiler. The Linux cross-build script sets `WINDRES` to the MinGW-w64 resource compiler by default.
 
 ### Linux cloud runner only
 
