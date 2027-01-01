@@ -42,6 +42,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 ## 4. Workspace, Runtime & Persistence Invariants
 
 - **Lock ordering & scheduler safety:** Never hold `Orchestrator`'s `tasks` mutex while waiting on `Condvar`s (`scheduler` / `dep_notify`) or calling `workspace` / `adapter` methods. Always release concurrency slots via RAII (`SlotGuard`) so errors and cancellations never leak slots.
+- **Concurrent Git operations.** Serialize worktree registration, pruning, removal and base-branch merges per shared Git directory. Release the lock before agent turns and checks. Independent repositories must be able to prepare tasks concurrently.
 - **Git identity & branch names:** Pass `-c user.name=CPUI Agent -c user.email=cpui-agent@local` on internal commit/merge commands so operations work in environments without global Git config. Never hardcode `main` when inspecting or merging user repositories; always read and use `RepoInfo::current_branch` / `WorktreeHandle::base_branch`.
 - **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
 - **Windows desktop & subprocess hygiene:**

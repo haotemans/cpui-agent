@@ -118,7 +118,7 @@ GitHub Actions builds the Windows x64 GUI executable on `windows-latest` via `.g
 
 Demonstrated end-to-end in the CPUI desktop application with `ScriptedAdapter` and the `mini-pricing` Git repository fixture:
 
-1. Create an isolated Git worktree and branch (`cpui-agent/task-NNN`) for each task.
+1. Create an isolated Git worktree and branch (`cpui-agent/task-NNN`) for each task. Within Yi, tasks sharing a Git directory take turns updating its worktree records. Their agents and checks can still run in parallel.
 2. Assign a worker and a reviewer; stream messages and tool calls into the task timeline.
 3. Run the actual `python3 -m unittest` checks; show Attempt #1 failure (`ZeroDivisionError`) and let the reviewer request a targeted repair.
 4. Re-run the checks after Attempt #2 repair and show passing evidence alongside the final unified diff.

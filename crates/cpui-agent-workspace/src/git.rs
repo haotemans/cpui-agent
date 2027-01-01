@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use crate::types::{
     FileChangeKind, FileDiffStat, MergeResult, RepoInfo, WorkspaceDiff, WorkspaceError,
@@ -33,6 +34,29 @@ impl GitWorkspaceManager {
     pub fn new() -> Self {
         Self
     }
+}
+
+// A second worktree add or prune can read a half-created commondir file.
+// All linked checkouts share the same registry. Keep its mutations exclusive
+// without blocking agents, checks, or setup in an unrelated repository.
+fn worktree_lock(repo: &Path) -> Result<Arc<Mutex<()>>, WorkspaceError> {
+    type Locks = HashMap<PathBuf, Weak<Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Mutex::default);
+
+    let common = run_git(repo, &["rev-parse", "--git-common-dir"])?;
+    let key = repo
+        .join(common.trim_end_matches(['\r', '\n']))
+        .canonicalize()?;
+    let mut locks = LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
 }
 
 impl WorkspaceService for GitWorkspaceManager {
@@ -79,6 +103,10 @@ impl WorkspaceService for GitWorkspaceManager {
         let worktree_path = worktrees_root.join(task_id);
         let branch_name = format!("cpui-agent/{task_id}");
 
+        let lock = worktree_lock(&repo.root_path)?;
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let base_commit = run_git(&repo.root_path, &["rev-parse", base_branch])?
             .trim()
             .to_string();
@@ -191,6 +219,10 @@ impl WorkspaceService for GitWorkspaceManager {
         handle: &WorktreeHandle,
         commit_message: &str,
     ) -> Result<MergeResult, WorkspaceError> {
+        let lock = worktree_lock(&handle.repo_path)?;
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let main_status = run_git(&handle.repo_path, &["status", "--porcelain"])?;
         if !main_status.trim().is_empty() {
             return Err(WorkspaceError::MainRepoDirty);
@@ -239,6 +271,10 @@ impl WorkspaceService for GitWorkspaceManager {
     }
 
     fn discard_worktree(&self, handle: &WorktreeHandle) -> Result<(), WorkspaceError> {
+        let lock = worktree_lock(&handle.repo_path)?;
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wt_str = handle.worktree_path.to_string_lossy().into_owned();
         if handle.worktree_path.exists() {
             let _ = run_git(
@@ -303,12 +339,17 @@ mod tests {
         let mgr = GitWorkspaceManager::new();
         let wt_root = tmp.path().join("worktrees");
 
-        let wt1 = mgr
-            .create_worktree(&demo.repo_path, &wt_root, "task-001", "main")
-            .unwrap();
-        let wt2 = mgr
-            .create_worktree(&demo.repo_path, &wt_root, "task-002", "main")
-            .unwrap();
+        let start = std::sync::Barrier::new(2);
+        let create = |id: &str| {
+            start.wait();
+            mgr.create_worktree(&demo.repo_path, &wt_root, id, "main")
+                .unwrap()
+        };
+        let (wt1, wt2) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| create("task-001"));
+            let second = create("task-002");
+            (first.join().unwrap(), second)
+        });
 
         fs::write(wt1.worktree_path.join("notes.txt"), "hello from wt1\n").unwrap();
         fs::write(wt1.worktree_path.join("README.md"), "# Updated by wt1\n").unwrap();
@@ -344,6 +385,31 @@ mod tests {
 
         // Main repo remains clean.
         assert!(mgr.inspect_repo(&demo.repo_path).unwrap().is_clean);
+    }
+
+    #[test]
+    fn worktree_lock_is_shared_by_linked_checkouts_but_not_unrelated_repositories() {
+        let tmp = tempdir().unwrap();
+        let repo = DemoRepoFixture::create_or_reset(&tmp.path().join("repo")).unwrap();
+        let other = DemoRepoFixture::create_or_reset(&tmp.path().join("other")).unwrap();
+        let linked = GitWorkspaceManager::new()
+            .create_worktree(
+                &repo.repo_path,
+                &tmp.path().join("worktrees"),
+                "linked",
+                "main",
+            )
+            .unwrap();
+
+        let root = worktree_lock(&repo.repo_path).unwrap();
+        let _guard = root.lock().unwrap();
+        let same = worktree_lock(&linked.worktree_path).unwrap();
+        assert!(matches!(
+            same.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        let independent = worktree_lock(&other.repo_path).unwrap();
+        assert!(independent.try_lock().is_ok());
     }
 
     #[test]
