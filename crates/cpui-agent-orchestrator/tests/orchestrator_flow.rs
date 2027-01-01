@@ -9,7 +9,7 @@ use cpui_agent_orchestrator::{
 };
 use cpui_agent_persistence::JsonFileStore;
 use cpui_agent_runtime::AdapterRegistry;
-use cpui_agent_workspace::{DemoRepoFixture, GitWorkspaceManager};
+use cpui_agent_workspace::{DemoRepoFixture, GitWorkspaceManager, WorkspaceService};
 use tempfile::tempdir;
 
 fn make_orchestrator(
@@ -235,9 +235,7 @@ fn parallel_sessions_isolate_worktrees() {
     assert_ne!(wt1.worktree_path, wt2.worktree_path);
 }
 
-#[test]
-fn pause_and_resume_task() {
-    let tmp = tempdir().unwrap();
+fn start_paused_task(tmp: &tempfile::TempDir) -> (Orchestrator, String) {
     let demo = DemoRepoFixture::create_or_reset(&tmp.path().join("demo")).unwrap();
     let (orch, _rx) = make_orchestrator(
         tmp.path().join("worktrees"),
@@ -268,11 +266,37 @@ fn pause_and_resume_task() {
     wait_for_status(&orch, &task_id, Duration::from_secs(5), |s| {
         matches!(s, TaskStatus::Paused { .. })
     });
+    (orch, task_id)
+}
+
+#[test]
+fn pause_and_resume_task() {
+    let tmp = tempdir().unwrap();
+    let (orch, task_id) = start_paused_task(&tmp);
     assert_eq!(orch.resume_all(), 1);
 
     wait_for_status(&orch, &task_id, Duration::from_secs(15), |s| {
         matches!(s, TaskStatus::AwaitingApproval)
     });
+}
+
+#[test]
+fn cancelling_a_paused_task_discards_its_worktree_and_preserves_main() {
+    let tmp = tempdir().unwrap();
+    let (orch, task_id) = start_paused_task(&tmp);
+    let wt = orch.get_task(&task_id).unwrap().worktree.unwrap();
+    assert!(wt.worktree_path.exists());
+
+    orch.cancel_task(&task_id).unwrap();
+    wait_for_status(&orch, &task_id, Duration::from_secs(10), |s| {
+        matches!(s, TaskStatus::Cancelled)
+    });
+
+    assert!(!wt.worktree_path.exists());
+    let mgr = GitWorkspaceManager::new();
+    let repo = mgr.inspect_repo(&wt.repo_path).unwrap();
+    assert!(repo.is_clean);
+    assert_eq!(repo.head_commit, wt.base_commit);
 }
 
 #[test]

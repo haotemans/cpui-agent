@@ -1020,7 +1020,7 @@ impl Orchestrator {
         let mut logged_queue = false;
         loop {
             if control.is_cancelled() {
-                return Err(WorkflowError::Cancelled(existing_wt.cloned()));
+                return Err(WorkflowError::Cancelled(existing_wt.cloned().map(Box::new)));
             }
             if control.is_paused() {
                 self.checkpoint_stage(task_id, "queued", existing_wt, control)?;
@@ -1515,13 +1515,13 @@ impl Orchestrator {
 }
 
 enum WorkflowError {
-    Cancelled(Option<WorktreeHandle>),
+    Cancelled(Option<Box<WorktreeHandle>>),
     Failed(String),
 }
 
 fn map_runtime_err(err: RuntimeError, worktree: Option<&WorktreeHandle>) -> WorkflowError {
     match err {
-        RuntimeError::Cancelled => WorkflowError::Cancelled(worktree.cloned()),
+        RuntimeError::Cancelled => WorkflowError::Cancelled(worktree.cloned().map(Box::new)),
         other => WorkflowError::Failed(other.to_string()),
     }
 }
