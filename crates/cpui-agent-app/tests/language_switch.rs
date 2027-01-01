@@ -25,12 +25,18 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.find(Role::Button, "运行演示").is_some());
     assert!(ui.app.task_title_input.contains("折扣上限"));
 
+    ui.click(Role::Button, "打开仓库");
+    assert_eq!(
+        ui.app.inline_error.as_ref().unwrap().to_string(),
+        "请先输入本地 Git 仓库路径。"
+    );
+
     ui.click(Role::RadioButton, "智能体");
     assert!(ui.find(Role::Button, "扫描已安装的智能体").is_some());
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
     ui.click(Role::RadioButton, "AI 终端");
-    ui.app.shell_command_input = "git push --force origin main".into();
+    ui.app.shell_command_input = "git push --force --dry-run origin main".into();
     ui.frame();
     ui.click(Role::Button, "运行命令");
     assert!(ui.find(Role::Button, "批准并运行").is_some());
@@ -38,8 +44,12 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.click(Role::Button, "English");
     assert!(ui.find(Role::Button, "Approve & Run").is_some());
     assert_eq!(
+        ui.app.inline_error.as_ref().unwrap().to_string(),
+        "Enter a local Git repository path first."
+    );
+    assert_eq!(
         ui.app.shell_pending_approval.as_ref().unwrap().0,
-        "git push --force origin main"
+        "git push --force --dry-run origin main"
     );
     assert!(ui.app.shell_blocks.is_empty());
     ui.click(Role::Button, "Dismiss");

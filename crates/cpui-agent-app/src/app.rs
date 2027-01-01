@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
+use cpui::i18n::Message;
 use cpui::{App, Appearance, Color, IconName, Ui, t};
 use cpui_agent_orchestrator::{
     FleetSummary, NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy,
@@ -276,7 +277,7 @@ pub struct CpuiAgentApp {
     pub appearance: Appearance,
     pub step_delay_ms: u64,
 
-    pub inline_error: Option<String>,
+    pub inline_error: Option<Message<'static>>,
     pub pending_toasts: Vec<PendingToast>,
 }
 
@@ -937,13 +938,17 @@ impl CpuiAgentApp {
 
     // ---- Demo & Task Controls ----
 
+    // Resolve the sidebar alert at draw time so switching languages also updates an open error.
+    fn show_inline_error(&mut self, message: Message<'static>) -> String {
+        let detail = message.to_string();
+        self.inline_error = Some(message);
+        detail
+    }
+
     pub fn init_demo_repo(&mut self) -> Result<PersistedProject, String> {
         let demo_dir = self.data_dir.join("demo-repo");
-        let demo = DemoRepoFixture::create_or_reset(&demo_dir).map_err(|e| {
-            let msg = t!("demo-failed", error = e.to_string()).to_string();
-            self.inline_error = Some(msg.clone());
-            msg
-        })?;
+        let demo = DemoRepoFixture::create_or_reset(&demo_dir)
+            .map_err(|e| self.show_inline_error(t!("demo-failed", error = e.to_string())))?;
 
         let project = PersistedProject {
             id: "demo-mini-pricing".to_string(),
@@ -973,7 +978,7 @@ impl CpuiAgentApp {
     pub fn open_repo_from_input(&mut self) {
         let raw = self.repo_path_input.trim().to_string();
         if raw.is_empty() {
-            self.inline_error = Some(t!("repo-required").to_string());
+            self.inline_error = Some(t!("repo-required"));
             return;
         }
         let path = Path::new(&raw);
@@ -1017,9 +1022,9 @@ impl CpuiAgentApp {
             Err(err) => {
                 self.inline_error = Some(match err {
                     WorkspaceError::InvalidRepository(path) => {
-                        t!("repo-invalid", path = path).to_string()
+                        t!("repo-invalid", path = path)
                     }
-                    other => other.to_string(),
+                    other => t!("workspace-error", error = other.to_string()),
                 });
             }
         }
@@ -1027,15 +1032,11 @@ impl CpuiAgentApp {
 
     pub fn start_task_from_composer(&mut self) -> Result<String, String> {
         let Some(project) = self.selected_project().cloned() else {
-            let msg = t!("open-project-first").to_string();
-            self.inline_error = Some(msg.clone());
-            return Err(msg);
+            return Err(self.show_inline_error(t!("open-project-first")));
         };
         let title = self.task_title_input.trim().to_string();
         if title.is_empty() {
-            let msg = t!("title-required").to_string();
-            self.inline_error = Some(msg.clone());
-            return Err(msg);
+            return Err(self.show_inline_error(t!("title-required")));
         }
         let check_command = if self.check_command_input.trim().is_empty() {
             project.default_check_command.clone()
@@ -1061,11 +1062,7 @@ impl CpuiAgentApp {
                 reviewer_adapter_id: Some(self.selected_reviewer_adapter.clone()),
                 depends_on: self.selected_dependency_task.clone(),
             })
-            .map_err(|e| {
-                let msg = i18n::task_error(e);
-                self.inline_error = Some(msg.clone());
-                msg
-            })?;
+            .map_err(|e| self.show_inline_error(i18n::task_error_message(e)))?;
 
         self.selected_task_id = Some(task_id.clone());
         self.active_tab = DetailTab::Timeline;

@@ -36,6 +36,10 @@ pub fn choices<T, const N: usize>(options: [(T, &'static str); N]) -> [(T, Messa
 }
 
 pub fn task_error(error: OrchestratorError) -> String {
+    task_error_message(error).to_string()
+}
+
+pub fn task_error_message(error: OrchestratorError) -> Message<'static> {
     match error {
         OrchestratorError::TaskNotFound(id) => t!("task-not-found", id = id),
         OrchestratorError::InvalidState { status, action } => {
@@ -45,7 +49,6 @@ pub fn task_error(error: OrchestratorError) -> String {
         OrchestratorError::MissingWorktree(id) => t!("task-missing-worktree", id = id),
         OrchestratorError::Workspace(error) => t!("workspace-error", error = error.to_string()),
     }
-    .to_string()
 }
 
 pub fn browser_error(error: &BrowserError) -> String {

@@ -56,7 +56,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         });
 
         if let Some(err) = &app.inline_error {
-            ui.alert(err.clone()).danger();
+            ui.alert(err).danger();
         }
 
         ui.separator();
