@@ -24,18 +24,59 @@ fn main() -> Result<(), cpui::Error> {
         }
     }
 
+    // The workspace supplies the language and appearance for the first frame.
+    let app = CpuiAgentApp::new(config);
+    cpui::run(window_options(&app), app)
+}
+
+fn window_options(app: &CpuiAgentApp) -> Options {
     let light = Theme::light().with_base_color(BaseColor::Slate);
     let dark = Theme::dark().with_base_color(BaseColor::Slate);
 
-    // Load the workspace language before constructing the native title.
-    let app = CpuiAgentApp::new(config);
-    let options = Options::new(brand::title())
+    Options::new(brand::title())
         .app_id("io.github.haotemans.Yi")
         .icon(brand::icon().clone())
+        .appearance(app.appearance)
         .size(1280, 820)
         .min_size(860, 580)
         .centered()
-        .themes(light, dark);
+        .themes(light, dark)
+}
 
-    cpui::run(options, app)
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cpui::Appearance;
+    use cpui_agent_persistence::{JsonFileStore, UiLanguage};
+
+    use super::*;
+
+    #[test]
+    fn native_window_uses_saved_appearance_and_language_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JsonFileStore::new(dir.path().join("workspace.json"));
+        let open = || {
+            let app = CpuiAgentApp::new(AppLaunchConfig {
+                data_dir: dir.path().to_owned(),
+                step_delay: Duration::ZERO,
+                auto_run_demo: false,
+            });
+            window_options(&app)
+        };
+
+        let initial = open();
+        assert_eq!(initial.title, "易");
+        assert_eq!(initial.appearance, Appearance::System);
+        assert_eq!(initial.icon.as_ref(), Some(brand::icon()));
+
+        let mut workspace = store.load().unwrap();
+        workspace.settings.language = UiLanguage::English;
+        workspace.settings.appearance = "dark".into();
+        store.save(&workspace).unwrap();
+        let restored = open();
+        assert_eq!(restored.title, "Yi");
+        assert_eq!(restored.appearance, Appearance::Dark);
+        assert_eq!(restored.icon, initial.icon);
+    }
 }
