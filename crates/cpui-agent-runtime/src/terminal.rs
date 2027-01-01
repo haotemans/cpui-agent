@@ -179,6 +179,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reclaiming_the_terminal_stops_the_running_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ready");
+        let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
+        cmd.args([
+            "-c",
+            "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
+        ])
+        .arg(&marker);
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let worker = std::thread::spawn(move || run_planner(cmd, "offline test", &signal));
+        let end = Instant::now() + Duration::from_secs(15);
+        while !marker.exists() && !worker.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let start = Instant::now();
+        cancelled.store(true, Ordering::Release);
+        let outcome = worker.join().unwrap();
+        assert!(marker.exists(), "planner failed to launch: {outcome:?}");
+        assert_eq!(outcome, Err("Cancelled".to_string()));
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
     fn planner_transports_data_on_stdin_without_running_prompt_as_code() {
         let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
         cmd.args([

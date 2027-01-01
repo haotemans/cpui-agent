@@ -482,7 +482,9 @@ fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     ui.stack().fill().children(|ui| {
         // Appending live messages follows the bottom. Expanding old activity
         // must leave the disclosure and the reader's position in place.
-        let scroll = ui.scroll().fill().px(18).py(14);
+        // Reserve a gutter for the jump button when the terminal shortens
+        // the chat. The last visible line must still be readable.
+        let scroll = ui.scroll().fill().px(44).py(14);
         let scroll = if task.status.is_running() {
             scroll.stick_to_end()
         } else {
@@ -539,7 +541,8 @@ fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     .outline()
                     .tooltip(t!("chat-latest"))
                     .self_end()
-                    .justify_self_center()
+                    .justify_self_end()
+                    .mr(8)
                     .mb(6)
                     .clicked())
         {
@@ -922,6 +925,7 @@ fn task_actions(
                     .small()
                     .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.cancel_task(&task.id));
                 }
             } else {
@@ -932,6 +936,7 @@ fn task_actions(
                     .small()
                     .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.reject_task(&task.id));
                 }
                 if interrupted
@@ -952,6 +957,7 @@ fn task_actions(
                         .small()
                         .clicked()
                 {
+                    app.dock.group.suspend();
                     action = Some(engine.approve_and_merge(&task.id));
                 }
             }

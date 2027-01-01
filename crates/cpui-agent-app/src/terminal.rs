@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use cpui_agent_runtime::terminal::TerminalPlanner;
-use cpui_agent_tools::terminal::{Planner, Terminal, Wake};
+use cpui_agent_tools::terminal::{Control, Planner, Terminal, Wake};
 use cpui_agent_tools::{ShellBlock, ShellPolicyMode, ShellScope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -227,6 +227,9 @@ impl Group {
             let active = tab.live.control().delegated();
             tab.live.poll();
             if active && !tab.live.control().delegated() {
+                if matches!(tab.live.control(), Control::Finished(_)) {
+                    tab.goal.clear();
+                }
                 tab.focus_prompt = true;
             }
             if tab.selection_rev != tab.live.revision() {
@@ -236,7 +239,7 @@ impl Group {
         }
     }
 
-    fn suspend(&mut self) {
+    pub(crate) fn suspend(&mut self) {
         if let Some(tab) = self.selected_mut() {
             tab.suspend();
         }

@@ -77,7 +77,8 @@ struct Delegate {
     turns: usize,
     turn: Option<Turn>,
     pending_at: u64,
-    sent_at: Option<(u64, Instant)>,
+    sent_at: Option<u64>,
+    waiting_for_change: Option<u64>,
     earliest: Instant,
 }
 
@@ -186,6 +187,7 @@ impl Terminal {
             turn: None,
             pending_at: 0,
             sent_at: None,
+            waiting_for_change: None,
             earliest: Instant::now() + SETTLE,
         });
         self.control = Control::Observing;
@@ -221,7 +223,7 @@ impl Terminal {
             return false;
         }
         agent.actions.push(command);
-        agent.sent_at = Some((revision, Instant::now()));
+        agent.sent_at = Some(revision);
         self.control = Control::Observing;
         true
     }
@@ -338,9 +340,17 @@ impl Terminal {
             return true;
         }
         let ready = self.at_prompt();
-        if !ready && self.awaiting_user() {
-            self.stop(Control::Sensitive);
-            return false;
+        if !ready {
+            let after_input = self.delegate.as_ref().is_some_and(|d| d.sent_at.is_some());
+            let asks_for_input = after_input
+                && self
+                    .current_line()
+                    .trim_end()
+                    .ends_with([':', '?', '：', '？', '>']);
+            if self.awaiting_user() || asks_for_input {
+                self.stop(Control::Sensitive);
+                return false;
+            }
         }
 
         let Some(agent) = self.delegate.as_mut() else {
@@ -372,7 +382,9 @@ impl Terminal {
                     }
                 }
                 Ok(Decision::Wait {}) => {
-                    agent.earliest = Instant::now() + Duration::from_secs(2);
+                    // Never bill the next turn for exactly the same idle screen.
+                    agent.waiting_for_change = Some(revision);
+                    agent.earliest = Instant::now() + Duration::from_millis(700);
                     self.control = Control::Observing;
                 }
                 Ok(Decision::Ask { message }) => self.stop(Control::Question(message)),
@@ -385,12 +397,14 @@ impl Terminal {
         if agent.earliest > Instant::now() {
             return true;
         }
-        if let Some((rev, at)) = agent.sent_at {
+        if agent.waiting_for_change == Some(self.revision) {
+            return true;
+        }
+        agent.waiting_for_change = None;
+        if let Some(rev) = agent.sent_at {
+            // Slow commands can run for minutes. Keep observing until the
+            // actual shell returns, yielding immediately on a human challenge.
             if self.revision == rev || !ready {
-                if at.elapsed() >= Duration::from_secs(12) {
-                    self.stop(Control::Stale);
-                    return false;
-                }
                 return true;
             }
             agent.sent_at = None;

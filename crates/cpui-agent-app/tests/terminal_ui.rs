@@ -226,3 +226,43 @@ fn no_project_uses_home_and_never_the_application_data_directory() {
     assert_ne!(path, tmp.path());
     assert_eq!(label, "用户主目录");
 }
+
+#[test]
+fn approving_one_step_transfers_the_next_input_to_the_user() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ui = app(tmp.path());
+    ui.click(Role::Button, "显示或隐藏终端");
+    wait(&mut ui, Terminal::at_prompt);
+    let pid = terminal(&ui).process().clone();
+    let tab = ui.app.dock.group.selected_mut().unwrap();
+    tab.provider = cpui_agent_app::terminal::Provider::Demo;
+    let command = if cfg!(windows) {
+        "$null = Read-Host 'Verification code'; Write-Output 'input-received'"
+    } else {
+        "printf 'Verification code: '; read -r reply; echo input-received"
+    };
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    assert!(tab.live.hand_off(
+        "test",
+        Arc::new(move |_, _| {
+            assert_eq!(calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0);
+            Ok(format!(r#"{{"action":"line","command":"{command}"}}"#))
+        })
+    ));
+    wait(&mut ui, |t| matches!(t.control(), Control::Approval(_)));
+    ui.frame();
+    ui.click(Role::Button, "仅批准这一步");
+    wait(&mut ui, |t| t.control() == &Control::Sensitive);
+    ui.frame();
+    ui.get(Role::Button, "继续交给 AI");
+    preview(&mut ui, "yi-your-turn");
+    ui.type_text("demo-code");
+    ui.key(Key::Enter);
+    wait(&mut ui, |t| {
+        t.at_prompt() && t.screen().contents().matches("input-received").count() >= 2
+    });
+    assert_eq!(terminal(&ui).process(), &pid);
+    assert_eq!(terminal(&ui).control(), &Control::Human);
+    let visible = cpui_agent_tools::terminal::screen_for_agent(&terminal(&ui).screen().contents());
+    assert!(!visible.contains("demo-code"));
+}

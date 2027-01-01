@@ -250,7 +250,13 @@ pub(super) fn show(ui: &mut Ui<'_>, tab: &mut Tab) {
     if rect.w > 100.0 && rect.h > 40.0 {
         let rows = ((rect.h - 2.0 * TOP) / HEIGHT).floor() as u16;
         let cols = ((rect.w - LEFT - 10.0) / width).floor() as u16;
+        let previous = tab.live.screen().size();
         tab.live.resize(rows, cols);
+        if tab.live.screen().size() != previous {
+            // Selection cells from a wider grid may address past the new edge.
+            tab.selection = None;
+            tab.selecting = false;
+        }
     }
     let locked = tab.paste.is_some() || tab.confirm_close;
     if tab.focus_prompt && !tab.editing && !locked {
