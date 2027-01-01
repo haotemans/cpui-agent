@@ -73,6 +73,15 @@ pub(crate) fn protected(name: &str) -> bool {
             | ".."
             | ".git"
             | ".ssh"
+            | ".config"
+            | ".azure"
+            | ".docker"
+            | ".kube"
+            | ".git-credentials"
+            | ".gitconfig"
+            | ".gitmodules"
+            | ".hg"
+            | ".svn"
             | ".aws"
             | ".gnupg"
             | ".npmrc"
@@ -316,6 +325,14 @@ fn load_file(file: &Path) -> Result<String, String> {
         .and_then(|f| f.take(FILE_LIMIT as u64 + 1).read_to_string(&mut text))
         .map_err(|_| "Unable to read UTF-8 text".to_string())?;
     ensure_text(&text)?;
+    // Check the entire file before line slicing or search. A page may start
+    // inside a PEM block, without the marker that triggers line redaction.
+    if text
+        .lines()
+        .any(|line| line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----"))
+    {
+        return Err("Private key material is unavailable".into());
+    }
     Ok(text)
 }
 
@@ -344,4 +361,169 @@ fn save(
         Ok(())
     })();
     result.map_err(|_| "Unable to save the file in this worktree".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_searches_cannot_escape_or_expose_private_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        fs::write(temp.path().join("outside"), "should-stay-private").unwrap();
+        fs::write(root.join(".env.local"), "should-stay-private").unwrap();
+        fs::write(
+            root.join("key.txt"),
+            "-----BEGIN RSA PRIVATE KEY-----\nshould-stay-private\n-----END RSA PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        fs::write(root.join("main.rs"), "hello 世界\n").unwrap();
+        let mut files = Files::new(&root).unwrap();
+        let control = ExecutionControl::new();
+        for path in [
+            "../outside",
+            "/outside",
+            ".env.local",
+            "key.txt",
+            ".git/config",
+            "src/../outside",
+            "C:/Windows",
+            "file:stream",
+            "a\\b",
+        ] {
+            assert!(
+                files
+                    .run(
+                        &Action::Read {
+                            path: path.into(),
+                            start_line: 2
+                        },
+                        &control
+                    )
+                    .is_err(),
+                "{path}"
+            );
+        }
+        for path in [
+            "../outside",
+            ".git/config",
+            ".GIT/config",
+            ".env.local",
+            "src/../outside",
+            "a\\out",
+            "out.pem",
+        ] {
+            assert!(
+                files
+                    .run(
+                        &Action::Create {
+                            path: path.into(),
+                            content: "new".into()
+                        },
+                        &control
+                    )
+                    .is_err(),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            files.search(".", "should-stay-private", &control).unwrap(),
+            "No matches"
+        );
+        assert!(
+            files
+                .search(".", "世界", &control)
+                .unwrap()
+                .contains("main.rs:1")
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("outside")).unwrap(),
+            "should-stay-private"
+        );
+    }
+
+    #[test]
+    fn edits_require_a_fresh_read_unique_match_and_live_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = Files::new(root.path()).unwrap();
+        let control = ExecutionControl::new();
+        let path = "src/test.txt".to_string();
+        let create = Action::Create {
+            path: path.clone(),
+            content: "one one".into(),
+        };
+        let read = Action::Read {
+            path: path.clone(),
+            start_line: 1,
+        };
+        let edit = Action::Replace {
+            path: path.clone(),
+            old: "one".into(),
+            new: "two".into(),
+        };
+        files.run(&create, &control).unwrap();
+        assert!(files.run(&create, &control).is_err());
+        assert!(files.run(&edit, &control).is_err());
+        let file = root.path().join(path);
+        fs::write(&file, "one").unwrap();
+        assert!(files.run(&edit, &control).is_err());
+        files.run(&read, &control).unwrap();
+        fs::write(&file, "one updated").unwrap();
+        assert!(files.run(&edit, &control).is_err());
+        files.run(&read, &control).unwrap();
+        files.run(&edit, &control).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "two updated");
+        control.cancel();
+        let action = Action::Create {
+            path: "late.txt".into(),
+            content: "stale".into(),
+        };
+        assert!(files.run(&action, &control).is_err());
+        assert!(!root.path().join("late.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_and_directory_symlinks_are_never_followed() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        fs::write(temp.path().join("outside"), "outside").unwrap();
+        symlink(temp.path(), root.join("path")).unwrap();
+        symlink(temp.path().join("outside"), root.join("alias")).unwrap();
+        let mut files = Files::new(&root).unwrap();
+        let control = ExecutionControl::new();
+        for path in ["path/outside", "alias"] {
+            assert!(
+                files
+                    .run(
+                        &Action::Read {
+                            path: path.into(),
+                            start_line: 1
+                        },
+                        &control
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            files
+                .run(
+                    &Action::Create {
+                        path: "path/new".into(),
+                        content: "no".into()
+                    },
+                    &control
+                )
+                .is_err()
+        );
+        assert!(!temp.path().join("new").exists());
+        assert_eq!(
+            files.search(".", "outside", &control).unwrap(),
+            "No matches"
+        );
+    }
 }

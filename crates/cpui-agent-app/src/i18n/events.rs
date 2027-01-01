@@ -107,7 +107,7 @@ pub fn timeline_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     }
     match entry.title.as_str() {
         "Task queued" if task.worker_adapter_id == cpui_agent_runtime::NATIVE_AGENT_ID => {
-            task.repo_path.display().to_string()
+            return task.repo_path.display().to_string();
         }
         "Task queued" | "Task waiting on dependency" => {
             let mut summary = t!(
