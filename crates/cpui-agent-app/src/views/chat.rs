@@ -4,6 +4,7 @@ use cpui_agent_runtime::NativeStance;
 
 use crate::app::{CpuiAgentApp, DetailTab, PendingToast, ViewMode, tinted};
 use crate::i18n;
+use crate::terminal::terminal_goal;
 use crate::views::{
     sidebar::{agent_name, render_status_badge},
     workspace::render_timeline,
@@ -243,13 +244,24 @@ fn composer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 project_picker(app, ui, compact);
                 ui.spacer();
                 agent_picker(app, ui, compact);
-                let disabled =
-                    app.selected_project().is_none() || app.task_prompt_input.trim().is_empty();
+                let terminal = terminal_goal(&app.task_prompt_input).is_some();
+                let disabled = (app.selected_project().is_none() && !terminal)
+                    || app.task_prompt_input.trim().is_empty();
                 let send = ui
-                    .button(t!("chat-send"))
-                    .icon(IconName::ArrowUp)
+                    .button(if terminal {
+                        t!("term-chat")
+                    } else {
+                        t!("chat-send")
+                    })
+                    .icon(if terminal {
+                        IconName::Terminal
+                    } else {
+                        IconName::ArrowUp
+                    })
                     .icon_only()
-                    .tooltip(if app.selected_project().is_none() {
+                    .tooltip(if terminal {
+                        t!("term-chat")
+                    } else if app.selected_project().is_none() {
                         t!("chat-open-repo")
                     } else {
                         t!("chat-keyboard")
@@ -811,13 +823,26 @@ fn task_footer(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                         .w_fill()
                         .muted()
                         .tooltip(&task.worker_adapter_id);
-                    if can_repair {
+                    let terminal = terminal_goal(&app.repair_instruction_input).is_some();
+                    if can_repair || terminal {
                         let empty = app.repair_instruction_input.trim().is_empty();
                         let send = ui
-                            .button(t!("request-repair"))
-                            .icon(IconName::ArrowUp)
+                            .button(if terminal {
+                                t!("term-chat")
+                            } else {
+                                t!("request-repair")
+                            })
+                            .icon(if terminal {
+                                IconName::Terminal
+                            } else {
+                                IconName::ArrowUp
+                            })
                             .icon_only()
-                            .tooltip(t!("chat-keyboard"))
+                            .tooltip(if terminal {
+                                t!("term-chat")
+                            } else {
+                                t!("chat-keyboard")
+                            })
                             .primary()
                             .disabled(empty)
                             .clicked();

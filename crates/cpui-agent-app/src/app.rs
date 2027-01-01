@@ -609,6 +609,12 @@ impl CpuiAgentApp {
             self.inline_error = Some(t!("prompt-empty"));
             return;
         }
+        if let Some(goal) = crate::terminal::terminal_goal(prompt) {
+            if self.prepare_terminal_goal(goal.to_owned()) {
+                self.task_prompt_input.clear();
+            }
+            return;
+        }
         if self.task_title_input.trim().is_empty() {
             self.task_title_input = prompt
                 .lines()
@@ -889,6 +895,24 @@ impl CpuiAgentApp {
         std::env::home_dir()
             .filter(|path| path.is_dir())
             .map(|path| (path, t!("terminal-home").to_string()))
+    }
+
+    fn prepare_terminal_goal(&mut self, goal: String) -> bool {
+        let reason = if goal.len() > 4096 {
+            t!("term-goal-long")
+        } else if self.open_terminal(
+            ShellScope::SelectedWorktree,
+            Some(goal.replace(['\n', '\r'], " ")),
+        ) {
+            return true;
+        } else {
+            t!("terminal-unavailable")
+        };
+        self.pending_toasts.push(PendingToast {
+            message: reason.to_string(),
+            is_error: true,
+        });
+        false
     }
 
     pub fn open_terminal(&mut self, scope: ShellScope, goal: Option<String>) -> bool {
@@ -1430,6 +1454,14 @@ impl CpuiAgentApp {
     pub fn submit_human_repair(&mut self, task_id: &str) {
         let instructions = self.repair_instruction_input.trim().to_string();
         if instructions.is_empty() {
+            return;
+        }
+        if let Some(goal) = crate::terminal::terminal_goal(&instructions) {
+            if self.selected_task_id.as_deref() == Some(task_id)
+                && self.prepare_terminal_goal(goal.to_owned())
+            {
+                self.repair_instruction_input.clear();
+            }
             return;
         }
         match self.orchestrator.request_repair(task_id, instructions) {

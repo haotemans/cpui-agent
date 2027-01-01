@@ -137,7 +137,9 @@ impl Terminal {
         if self.screen().size() != dims && self.transport.resize(size) {
             self.parser.set_size(dims.0, dims.1);
             self.updated = Instant::now();
-            if self.control.delegated() {
+            // A new terminal can be sized for the first time when the goal
+            // editor closes. No planner has seen a screen yet in that case.
+            if self.delegate.as_ref().is_some_and(|d| d.turns != 0) {
                 self.stop(Control::Stale);
             }
         }
@@ -184,7 +186,7 @@ impl Terminal {
             turn: None,
             pending_at: 0,
             sent_at: None,
-            earliest: Instant::now(),
+            earliest: Instant::now() + SETTLE,
         });
         self.control = Control::Observing;
         true
@@ -262,10 +264,39 @@ impl Terminal {
         (self.wake)();
     }
 
+    // A long project path can wrap over multiple physical rows, especially
+    // with the sidebar open. Keep the full prompt for approvals and detection.
+    fn current_start(&self) -> u16 {
+        let (mut row, _) = self.screen().cursor_position();
+        while row > 0 && self.screen().row_wrapped(row - 1) {
+            row -= 1;
+        }
+        row
+    }
+
     pub fn current_line(&self) -> String {
         let (row, _) = self.screen().cursor_position();
         self.screen()
-            .contents_between(row, 0, row, self.screen().size().1.get())
+            .contents_between(self.current_start(), 0, row, self.screen().size().1.get())
+    }
+
+    pub fn awaiting_user(&self) -> bool {
+        if self.at_prompt() {
+            return false;
+        }
+        let line = self.current_line();
+        if !line.trim().is_empty() {
+            return handoff::needs_human(&line);
+        }
+        // Some tools put the input cursor on a new row below a challenge.
+        let row = self.current_start();
+        row > 0
+            && handoff::needs_human(&self.screen().contents_between(
+                row - 1,
+                0,
+                row - 1,
+                self.screen().size().1.get(),
+            ))
     }
 
     pub fn at_prompt(&self) -> bool {
@@ -276,7 +307,7 @@ impl Terminal {
         let (row, col) = screen.cursor_position();
         let line = self.current_line();
         let text = line.trim_end();
-        let before = screen.contents_between(row, 0, row, col);
+        let before = screen.contents_between(self.current_start(), 0, row, col);
         if before.trim_end() != text {
             return false;
         }
@@ -307,7 +338,7 @@ impl Terminal {
             return true;
         }
         let ready = self.at_prompt();
-        if !ready && handoff::needs_human(&self.current_line()) {
+        if !ready && self.awaiting_user() {
             self.stop(Control::Sensitive);
             return false;
         }

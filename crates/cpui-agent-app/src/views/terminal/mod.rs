@@ -5,7 +5,7 @@ use std::time::Duration;
 use cpui::{Align, IconName, Side, Ui, t};
 use cpui_agent_tools::{
     ShellScope,
-    terminal::{Control, Process},
+    terminal::{Control, Process, screen_for_agent},
 };
 
 use crate::app::CpuiAgentApp;
@@ -238,7 +238,7 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
     }
     if let Some(paste) = &tab.paste {
         let text = paste.clone();
-        review(ui, &text);
+        review(ui, tab, &text, false);
         ui.row()
             .w_fill()
             .h(40)
@@ -276,7 +276,7 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
         return false;
     }
     if let Control::Approval(command) = tab.live.control() {
-        review(ui, command);
+        review(ui, tab, command, true);
         ui.row()
             .w_fill()
             .h(42)
@@ -285,11 +285,12 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
             .items_center()
             .children(|ui| {
                 ui.icon(IconName::Shield).size(15);
-                ui.text(t!("term-review"))
-                    .w_fill()
-                    .text_sm()
-                    .truncate()
-                    .tooltip(t!("term-review"));
+                let note = if tab.live.at_prompt() {
+                    t!("term-review")
+                } else {
+                    t!("term-review-stdin")
+                };
+                ui.text(&note).w_fill().text_sm().truncate().tooltip(&note);
                 take_button(ui, tab);
                 if ui.button(t!("term-approve")).danger().small().clicked() {
                     tab.live.approve();
@@ -300,7 +301,11 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
         return false;
     }
 
-    surface::show(ui, tab);
+    if running && tab.editing && tab.provider != Provider::Demo {
+        sharing_preview(ui, tab);
+    } else {
+        surface::show(ui, tab);
+    }
     ui.row()
         .w_fill()
         .items_center()
@@ -341,16 +346,69 @@ fn render_active(tab: &mut Tab, ui: &mut Ui<'_>) -> bool {
     close
 }
 
-fn review(ui: &mut Ui<'_>, text: &str) {
+fn sharing_preview(ui: &mut Ui<'_>, tab: &Tab) {
     let t = ui.theme();
+    ui.row()
+        .w_fill()
+        .h(26)
+        .items_center()
+        .gap(7)
+        .px(16)
+        .children(|ui| {
+            ui.icon(IconName::Shield)
+                .size(14)
+                .text_color(t.muted_foreground);
+            ui.text(t!("term-share"))
+                .text_sm()
+                .muted()
+                .w_fill()
+                .truncate()
+                .tooltip(t!("term-share"));
+        });
     ui.scroll()
         .fill()
         .px(16)
-        .py(8)
-        .bg(t.surface.mix(t.warning, 0.08))
+        .py(5)
+        .stick_to_end()
+        .bg(t.muted.alpha(0.35))
         .children(|ui| {
-            ui.text(text).w_fill().mono().selectable();
+            if tab.live.awaiting_user() {
+                ui.text(t!("term-private")).text_color(t.warning).w_fill();
+            } else {
+                let visible = screen_for_agent(&tab.live.screen().contents());
+                ui.text(visible).mono().text_sm().w_fill().selectable();
+            }
         });
+}
+
+fn review(ui: &mut Ui<'_>, tab: &Tab, text: &str, agent: bool) {
+    let t = ui.theme();
+    let line = tab.live.current_line();
+    ui.key(("review", agent, tab.live.revision()), |ui| {
+        ui.scroll()
+            .fill()
+            .gap(7)
+            .px(16)
+            .py(9)
+            .bg(t.surface.mix(t.warning, 0.07))
+            .children(|ui| {
+                if agent {
+                    ui.text(t!("term-proposal", agent = provider_name(tab.provider)))
+                        .font_medium()
+                        .text_sm()
+                        .text_color(t.warning);
+                }
+                if !line.trim().is_empty() {
+                    ui.text(&line)
+                        .w_fill()
+                        .mono()
+                        .text_sm()
+                        .muted()
+                        .selectable();
+                }
+                ui.text(text).w_fill().mono().selectable();
+            });
+    });
 }
 
 fn take_button(ui: &mut Ui<'_>, tab: &mut Tab) {
@@ -434,7 +492,8 @@ fn status(ui: &mut Ui<'_>, tab: &mut Tab) {
         let label = if matches!(
             tab.live.control(),
             Control::Sensitive | Control::Question(_) | Control::Limit | Control::Stale
-        ) {
+        ) || (tab.live.control() == &Control::Human && !tab.goal.trim().is_empty())
+        {
             t!("term-resume")
         } else {
             t!("term-give")
@@ -508,7 +567,8 @@ fn goal(ui: &mut Ui<'_>, tab: &mut Tab) {
         tab.take();
         return;
     }
-    let disabled = !demo && (tab.goal.trim().is_empty() || tab.goal.len() > 4096);
+    let disabled = tab.live.awaiting_user()
+        || (!demo && (tab.goal.trim().is_empty() || tab.goal.len() > 4096));
     let send = ui
         .button(t!("term-start"))
         .icon(IconName::ArrowUp)

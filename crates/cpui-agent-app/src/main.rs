@@ -19,6 +19,7 @@ fn launch(
 
     let mut directory = None;
     let mut demo_chats = false;
+    let mut terminal = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" => {
@@ -27,6 +28,7 @@ fn launch(
                 }
             }
             "--demo-chats" => demo_chats = true,
+            "--terminal" => terminal = true,
             "--demo" => {
                 config.auto_run_demo = true;
             }
@@ -52,6 +54,7 @@ fn launch(
     if demo_chats {
         app.launch_demo_chats()?;
     }
+    app.dock.open = terminal;
     Ok(app)
 }
 
@@ -80,6 +83,16 @@ mod tests {
     use cpui_agent_persistence::{JsonFileStore, UiLanguage};
 
     use super::*;
+
+    #[test]
+    fn terminal_flag_only_opens_the_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ["--data-dir".to_string(), dir.path().display().to_string()];
+        assert!(!launch(args.clone().into_iter()).unwrap().dock.open);
+        let app = launch(args.into_iter().chain(["--terminal".to_string()])).unwrap();
+        assert!(app.dock.open);
+        assert!(app.dock.group.tabs.is_empty() && app.tasks.is_empty());
+    }
 
     #[test]
     fn conversation_preview_never_resets_an_existing_workspace() {

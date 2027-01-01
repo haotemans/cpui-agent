@@ -153,3 +153,67 @@ fn agent_yields_the_actual_programs_input_prompt_without_sending_it_out() {
     });
     assert_eq!(t.process(), &pid);
 }
+
+#[test]
+fn agent_can_answer_in_a_human_started_process_only_after_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = open(dir.path());
+    let pid = t.process().clone();
+    let read = if cfg!(windows) {
+        "$tag=Read-Host 'Tag'; Write-Output ('selected-'+$tag)\r"
+    } else {
+        "printf 'Tag: '; read -r tag; echo selected-$tag\r"
+    };
+    assert!(t.input(read.as_bytes()));
+    until(&mut t, |t| t.current_line().trim_end() == "Tag:");
+    let step = AtomicUsize::new(0);
+    assert!(t.hand_off(
+        "supply a test tag",
+        Arc::new(move |prompt, _| {
+            if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert!(prompt.contains("Tag:"));
+                // Even a normally automatic line must not be typed into a program.
+                Ok(r#"{"action":"line","command":"pwd"}"#.into())
+            } else {
+                assert!(prompt.contains("selected-pwd"));
+                Ok(r#"{"action":"done","message":"ok"}"#.into())
+            }
+        })
+    ));
+    until(&mut t, |t| matches!(t.control(), Control::Approval(_)));
+    assert_eq!(t.current_line().trim_end(), "Tag:");
+    assert!(t.approve());
+    until(&mut t, |t| matches!(t.control(), Control::Finished(_)));
+    assert_eq!(t.process(), &pid);
+    assert!(t.input("echo 已接回\r".as_bytes()));
+    until(&mut t, |t| {
+        t.at_prompt() && t.screen().contents().matches("已接回").count() >= 2
+    });
+}
+
+#[test]
+fn manual_interrupt_recovers_a_live_shell_and_invalidates_old_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = open(dir.path());
+    let pid = t.process().clone();
+    let pause = if cfg!(windows) {
+        "Write-Output 'begin-wait'; Start-Sleep -Seconds 60\r"
+    } else {
+        "echo begin-wait; sleep 60\r"
+    };
+    assert!(t.input(pause.as_bytes()));
+    until(&mut t, |t| {
+        !t.at_prompt() && t.screen().contents().matches("begin-wait").count() >= 2
+    });
+    assert!(t.input(&[3]));
+    until(&mut t, Terminal::at_prompt);
+    assert_eq!(t.process(), &pid);
+    assert!(t.hand_off(
+        "inspect",
+        Arc::new(|_, _| Ok(r#"{"action":"line","command":"echo pending > pending.txt"}"#.into()))
+    ));
+    until(&mut t, |t| matches!(t.control(), Control::Approval(_)));
+    t.resize(18, 110);
+    assert_eq!(t.control(), &Control::Stale);
+    assert!(!t.approve() && !dir.path().join("pending.txt").exists());
+}

@@ -74,6 +74,14 @@ impl Drop for Commands {
     }
 }
 
+/// Only a standalone command token is reserved. Paths and ordinary messages
+/// containing the same characters are still sent to the conversation.
+pub(crate) fn terminal_goal(message: &str) -> Option<&str> {
+    let text = message.trim();
+    let (token, goal) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    matches!(token, "/terminal" | "/终端").then_some(goal.trim())
+}
+
 pub type Cell = (u16, u16);
 
 pub struct Tab {
@@ -87,6 +95,7 @@ pub struct Tab {
     pub focus_prompt: bool,
     pub focus_goal: bool,
     pub selection: Option<(Cell, Cell)>,
+    pub selecting: bool,
     pub selection_rev: u64,
     pub paste: Option<String>,
     pub input_full: bool,
@@ -106,6 +115,9 @@ impl Tab {
         if self.live.control().delegated() {
             self.take();
         }
+        self.live.scroll(0);
+        self.selection = None;
+        self.selecting = false;
         self.focus_goal = true;
         self.editing = true;
         self.confirm_close = false;
@@ -138,6 +150,7 @@ impl Tab {
     }
 
     fn suspend(&mut self) {
+        self.selecting = false;
         if self.live.control().delegated() {
             self.live.take_back();
         }
@@ -189,6 +202,7 @@ impl Group {
             focus_prompt: !editing,
             focus_goal: editing,
             selection: None,
+            selecting: false,
             selection_rev: 0,
             paste: None,
             input_full: false,
@@ -217,6 +231,7 @@ impl Group {
             }
             if tab.selection_rev != tab.live.revision() {
                 tab.selection = None;
+                tab.selecting = false;
             }
         }
     }

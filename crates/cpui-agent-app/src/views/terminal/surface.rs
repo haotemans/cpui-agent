@@ -269,6 +269,9 @@ pub(super) fn show(ui: &mut Ui<'_>, tab: &mut Tab) {
         tab.selection = None;
         ui.request_repaint();
     }
+    if !ui.input().down || ui.input().pressed {
+        tab.selecting = false;
+    }
     if let Some((x, y)) = ui.pointer() {
         let (rows, cols) = tab.live.screen().size();
         let pos = (
@@ -276,9 +279,11 @@ pub(super) fn show(ui: &mut Ui<'_>, tab: &mut Tab) {
             (((x - rect.x - LEFT) / width).round() as u16).min(cols.get()),
         );
         if response.hovered() && ui.input().pressed {
+            tab.selecting = true;
             tab.selection = Some((pos, pos));
             tab.selection_rev = tab.live.revision();
-        } else if ui.input().down
+        } else if tab.selecting
+            && ui.input().down
             && let Some((_, end)) = tab.selection.as_mut()
             && *end != pos
         {

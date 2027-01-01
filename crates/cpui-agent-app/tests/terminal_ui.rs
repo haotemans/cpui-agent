@@ -4,6 +4,7 @@ use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
 use cpui_agent_tools::terminal::{Control, Process, Terminal};
 use cpui_test::{Harness, Role, Setup};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn app(dir: &Path) -> Harness<CpuiAgentApp> {
@@ -105,6 +106,7 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     preview(&mut ui, "yi-handoff");
     ui.click(Role::Button, "开始接力");
     assert!(ui.find(Role::Button, "接回").is_some());
+    preview(&mut ui, "yi-operating");
     wait(&mut ui, |t| matches!(t.control(), Control::Finished(_)));
     ui.frame();
     assert!(
@@ -114,6 +116,26 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
             .contains("yi-terminal-ready")
     );
     assert_eq!(&first, terminal(&ui).process());
+    preview(&mut ui, "yi-complete");
+
+    // Inject a proposal, never a live account. Nothing can run before a decision.
+    let tab = ui.app.dock.group.selected_mut().unwrap();
+    assert!(tab.live.hand_off(
+        "inspect pricing",
+        Arc::new(|_, _| { Ok(r#"{"action":"line","command":"git diff -- pricing.py"}"#.into()) })
+    ));
+    wait(&mut ui, |t| matches!(t.control(), Control::Approval(_)));
+    ui.frame();
+    ui.get(Role::Button, "仅批准这一步");
+    preview(&mut ui, "yi-approval");
+    ui.click(Role::Button, "接回");
+    assert_eq!(terminal(&ui).control(), &Control::Human);
+    assert!(
+        !terminal(&ui)
+            .screen()
+            .contents()
+            .contains("git diff -- pricing.py")
+    );
     ui.click(Role::MultilineTextInput, "交互终端");
     ui.type_text("echo human-back");
     ui.key(Key::Enter);
@@ -169,6 +191,30 @@ fn interactive_terminal_belongs_to_the_chat_and_survives_handoff() {
     ui.click(Role::Button, "终止当前终端");
     ui.click(Role::Button, "终止");
     assert_eq!(ui.app.dock.group.tabs.len(), 1);
+
+    ui.resize(1280, 820);
+    ui.app.repair_instruction_input = "/终端 检查工作树，列出修改的文件".into();
+    ui.frame();
+    ui.click(Role::Button, "在新终端中交给 AI");
+    wait(&mut ui, Terminal::at_prompt);
+    let tab = ui.app.dock.group.selected().unwrap();
+    assert!(tab.editing);
+    assert_eq!(tab.goal, "检查工作树，列出修改的文件");
+    assert_eq!(tab.initial_dir, worktree);
+    assert_eq!(tab.live.control(), &Control::Human);
+    assert_eq!(ui.app.tasks.len(), 3);
+    assert!(ui.app.repair_instruction_input.is_empty());
+    preview(&mut ui, "yi-goal");
+    ui.click(Role::Button, "选择终端智能体");
+    ui.click(Role::MenuItem, "本地演示");
+    ui.click(Role::Button, "开始接力");
+    wait(&mut ui, |t| matches!(t.control(), Control::Finished(_)));
+    assert!(
+        terminal(&ui)
+            .screen()
+            .contents()
+            .contains("yi-terminal-ready")
+    );
 }
 
 #[test]
