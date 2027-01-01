@@ -70,6 +70,8 @@ demo-title = Add discount cap and safe split_total validation
 demo-prompt = Enforce max_discount_cents cap in apply_discount and raise ValueError when parts <= 0 in split_total, with unit tests.
 demo-receipt-title = Add receipt formatter module and tests
 demo-receipt-prompt = Create receipt.py formatting totals and split shares with unittest coverage.
+demo-summary-title = Split the discounted total four ways
+demo-summary-prompt = Use the pricing module to take 20% off 1,000 cents, split the total evenly four ways, and test it.
 demo-report-title = Add cap & guard report integration tests
 demo-report-prompt = After { $id } merges, verify discount cap and split_total guard via report.py.
 fleet-launched = Launched demo fleet: { $first }, { $second }, { $third } (waiting on { $first })
@@ -434,6 +436,7 @@ terminal-attach-repair = Use { $id } in feedback
 open-settings = Configure agents
 prompt-empty = Write a task description first.
 
+chat-latest = Jump to latest message
 chat-activity = View activity
 chat-checks = Activity · { $count } checks
 

@@ -70,6 +70,8 @@ demo-title = 添加折扣上限并校验分摊份数
 demo-prompt = 为 apply_discount 设置 max_discount_cents 折扣上限，让 split_total 在 parts <= 0 时抛出 ValueError，并补充单元测试。
 demo-receipt-title = 添加小票格式化模块 receipt.py 和测试
 demo-receipt-prompt = 创建 receipt.py，格式化总金额和各份分摊金额，并编写单元测试。
+demo-summary-title = 计算折后金额与四人分摊
+demo-summary-prompt = 用定价模块计算 1000 分打八折后的总额，再把它平均分成四份，并补充测试。
 demo-report-title = 为 report.py 添加折扣上限与分摊校验集成测试
 demo-report-prompt = 在 { $id } 合并后，通过 report.py 验证折扣上限和 split_total 的参数校验。
 fleet-launched = 已启动并行演示。{ $first } 和 { $second } 并行执行，{ $third } 等待 { $first } 合并。
@@ -434,6 +436,7 @@ terminal-attach-repair = 将 { $id } 附加到反馈
 open-settings = 配置智能体
 prompt-empty = 请先填写任务内容。
 
+chat-latest = 回到最新消息
 chat-activity = 查看执行过程
 chat-checks = 执行过程 · { $count } 次检查
 

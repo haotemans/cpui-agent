@@ -100,21 +100,40 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     let temp = tempfile::tempdir().unwrap();
     let mut ui = desktop(temp.path());
     preview(&mut ui, "yi-start");
-    ui.click(Role::Button, "运行演示");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !ui
-        .app
-        .selected_task()
-        .is_some_and(|t| t.status == TaskStatus::AwaitingApproval)
+    let ids = ui.app.launch_demo_chats().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while ui.app.tasks.len() != 3
+        || !ui
+            .app
+            .tasks
+            .iter()
+            .all(|t| t.status == TaskStatus::AwaitingApproval)
     {
-        assert!(Instant::now() < deadline, "demo did not finish");
+        assert!(
+            Instant::now() < deadline,
+            "demo did not finish: {:?}",
+            ui.app.tasks.iter().map(|t| &t.status).collect::<Vec<_>>()
+        );
         std::thread::sleep(Duration::from_millis(15));
         ui.frame();
     }
     ui.leave();
     ui.advance(Duration::from_secs(8));
     let original = ui.app.selected_task().unwrap().clone();
-    // These are display-only samples. Never start workers or copy a live worktree handle.
+    assert_eq!(original.id, ids[0]);
+    assert!(ui.app.tasks.iter().all(|t| t.depends_on.is_none()
+        && t.check_runs.last().unwrap().passed
+        && t.merge_commit.is_none()));
+    assert_eq!(
+        ui.app
+            .tasks
+            .iter()
+            .filter(|t| t.worker_adapter_id == "scripted-fast")
+            .count(),
+        2
+    );
+    preview(&mut ui, "yi-demo");
+    // Include long and older titles for the ordering and search checks.
     for (id, worker, title, age) in [
         ("older", "scripted-mvp", "修复小数金额的舍入误差", 8),
         (
@@ -123,7 +142,6 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
             "检查折扣逻辑在多个订单合并计算时的表现",
             2,
         ),
-        ("receipt", "scripted-fast", "生成订单收据", 4),
         ("report", "scripted-fast", "补充汇总报表测试", 1),
         ("api", "native-agent", "梳理定价接口", 10),
         ("guide", "native-agent", "整理项目说明", 11),
@@ -150,9 +168,17 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     assert!(prompt.y >= 88.0 && prompt.y < answer.y && prompt.x > answer.x);
     let failed = "第 1 次检查失败，退出码为 1";
     assert!(ui.find(Role::Label, failed).is_none());
+    let activity_position = ui.get(Role::Button, activity).center();
     ui.click(Role::Button, activity);
+    ui.advance(Duration::from_millis(350));
     assert!(ui.find(Role::Label, failed).is_some());
+    let expanded = ui.get(Role::Button, activity).center();
+    assert!(
+        (activity_position.1 - expanded.1).abs() < 3.0,
+        "moved from {activity_position:?} to {expanded:?}"
+    );
     ui.click(Role::Button, activity);
+    ui.advance(Duration::from_millis(350));
     assert!(ui.find(Role::Label, failed).is_none());
     let main = format!("打开 {}（{}）", original.title, original.id);
     let open_report = "打开 补充汇总报表测试（report）";

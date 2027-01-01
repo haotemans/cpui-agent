@@ -293,6 +293,7 @@ pub struct CpuiAgentApp {
     pub show_session_filter: bool,
     pub show_task_options: bool,
     pub show_timeline: bool,
+    pub(crate) jump_to_latest: bool,
     pub collapsed_agents: HashSet<String>,
     pub show_session_search: bool,
     // A new chat belongs to the chosen worker and project. Follow-ups belong to the task.
@@ -464,6 +465,7 @@ impl CpuiAgentApp {
             show_session_filter: false,
             show_task_options: false,
             show_timeline: false,
+            jump_to_latest: true,
             collapsed_agents: HashSet::new(),
             show_session_search: false,
             composer_drafts: HashMap::new(),
@@ -571,6 +573,7 @@ impl CpuiAgentApp {
             // An approval must never be carried over to a different worktree.
             self.shell_pending_approval = None;
             self.selected_task_id = next;
+            self.jump_to_latest = true;
         }
         self.selected_diff_file = None;
         self.timeline_filter = TimelineFilter::All;
@@ -1313,6 +1316,15 @@ impl CpuiAgentApp {
     }
 
     pub fn launch_demo_fleet(&mut self) -> Result<Vec<String>, String> {
+        self.launch_demo_sessions(true)
+    }
+
+    /// Three independent chats, so a preview can be reopened without a waiting dependency.
+    pub fn launch_demo_chats(&mut self) -> Result<Vec<String>, String> {
+        self.launch_demo_sessions(false)
+    }
+
+    fn launch_demo_sessions(&mut self, with_dependency: bool) -> Result<Vec<String>, String> {
         let project = if let Some(proj) = self.projects.iter().find(|p| p.is_demo).cloned() {
             self.select_project(&proj.id);
             proj
@@ -1320,62 +1332,62 @@ impl CpuiAgentApp {
             self.init_demo_repo()?
         };
 
-        let base_repo = PathBuf::from(&project.path);
-        let check_cmd = project.default_check_command.clone();
-
-        let id1 = self
-            .orchestrator
-            .start_task(NewTaskRequest {
-                project_id: project.id.clone(),
-                repo_path: base_repo.clone(),
-                base_branch: project.base_branch.clone(),
-                title: t!("demo-title").to_string(),
-                prompt: t!("demo-prompt").to_string(),
-                check_command: check_cmd.clone(),
-                worker_adapter_id: Some("scripted-mvp".to_string()),
-                reviewer_adapter_id: Some("scripted-mvp".to_string()),
-                depends_on: None,
-            })
-            .map_err(i18n::task_error)?;
-
-        let id2 = self
-            .orchestrator
-            .start_task(NewTaskRequest {
-                project_id: project.id.clone(),
-                repo_path: base_repo.clone(),
-                base_branch: project.base_branch.clone(),
-                title: t!("demo-receipt-title").to_string(),
-                prompt: t!("demo-receipt-prompt").to_string(),
-                check_command: check_cmd.clone(),
-                worker_adapter_id: Some("scripted-fast".to_string()),
-                reviewer_adapter_id: Some("scripted-mvp".to_string()),
-                depends_on: None,
-            })
-            .map_err(i18n::task_error)?;
-
-        let id3 = self
-            .orchestrator
-            .start_task(NewTaskRequest {
-                project_id: project.id,
-                repo_path: base_repo,
-                base_branch: project.base_branch,
-                title: t!("demo-report-title").to_string(),
-                prompt: t!("demo-report-prompt", id = &id1).to_string(),
-                check_command: check_cmd,
-                worker_adapter_id: Some("scripted-fast".to_string()),
-                reviewer_adapter_id: Some("scripted-mvp".to_string()),
-                depends_on: Some(id1.clone()),
-            })
-            .map_err(i18n::task_error)?;
-
+        let start = |worker: &str, title: String, prompt: String, depends_on| {
+            self.orchestrator
+                .start_task(NewTaskRequest {
+                    project_id: project.id.clone(),
+                    repo_path: PathBuf::from(&project.path),
+                    base_branch: project.base_branch.clone(),
+                    title,
+                    prompt,
+                    check_command: project.default_check_command.clone(),
+                    worker_adapter_id: Some(worker.to_owned()),
+                    reviewer_adapter_id: Some("scripted-mvp".to_owned()),
+                    depends_on,
+                })
+                .map_err(i18n::task_error)
+        };
+        let id1 = start(
+            "scripted-mvp",
+            t!("demo-title").to_string(),
+            t!("demo-prompt").to_string(),
+            None,
+        )?;
+        let id2 = start(
+            "scripted-fast",
+            t!("demo-receipt-title").to_string(),
+            t!("demo-receipt-prompt").to_string(),
+            None,
+        )?;
+        let id3 = if with_dependency {
+            start(
+                "scripted-fast",
+                t!("demo-report-title").to_string(),
+                t!("demo-report-prompt", id = &id1).to_string(),
+                Some(id1.clone()),
+            )?
+        } else {
+            start(
+                "scripted-fast",
+                t!("demo-summary-title").to_string(),
+                t!("demo-summary-prompt").to_string(),
+                None,
+            )?
+        };
         self.focus_thread(Some(id1.clone()));
         self.sync_meta();
-        self.view_mode = ViewMode::FleetBoard;
         self.inline_error = None;
-        self.pending_toasts.push(PendingToast {
-            message: t!("fleet-launched", first = &id1, second = &id2, third = &id3).to_string(),
-            is_error: false,
-        });
+        if with_dependency {
+            self.view_mode = ViewMode::FleetBoard;
+            self.pending_toasts.push(PendingToast {
+                message: t!("fleet-launched", first = &id1, second = &id2, third = &id3)
+                    .to_string(),
+                is_error: false,
+            });
+        } else {
+            self.task_title_input.clear();
+            self.task_prompt_input.clear();
+        }
         Ok(vec![id1, id2, id3])
     }
 
@@ -1388,6 +1400,7 @@ impl CpuiAgentApp {
             Ok(()) => {
                 self.repair_instruction_input.clear();
                 self.show_timeline = false;
+                self.jump_to_latest = true;
             }
             Err(err) => {
                 self.pending_toasts.push(PendingToast {

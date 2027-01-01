@@ -71,6 +71,7 @@ if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+yi\.ex
 Optional CLI flags:
 
 - `--data-dir <path>` — override the default local state and worktrees directory (`$XDG_DATA_HOME/cpui-agent` or `~/.local/share/cpui-agent` on Linux/macOS; `%LOCALAPPDATA%\cpui-agent` on Windows).
+- `--demo-chats --data-dir <new directory>` — start three independent sample chats across two scripted agents. Choose a new folder under an existing parent. Reopen the same preview with just `--data-dir` to keep its state.
 - `--demo` — bootstrap the `mini-pricing` demo repository and immediately start the scripted Worker/Reviewer MVP task.
 
 ## Repository structure

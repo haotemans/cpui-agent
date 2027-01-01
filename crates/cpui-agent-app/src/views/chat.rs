@@ -466,14 +466,17 @@ fn user_turn(ui: &mut Ui<'_>, message: &str) {
     });
 }
 
-fn conversation(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
-    let t = ui.theme();
-    ui.scroll()
-        .fill()
-        .px(18)
-        .py(14)
-        .stick_to_end()
-        .children(|ui| {
+fn conversation(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
+    ui.stack().fill().children(|ui| {
+        // Appending live messages follows the bottom. Expanding old activity
+        // must leave the disclosure and the reader's position in place.
+        let scroll = ui.scroll().fill().px(18).py(14);
+        let scroll = if task.status.is_running() {
+            scroll.stick_to_end()
+        } else {
+            scroll
+        };
+        let (_, log) = scroll.children_with_response(|ui| {
             ui.column()
                 .w_fill()
                 .self_center()
@@ -514,6 +517,23 @@ fn conversation(app: &CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     }
                 });
         });
+        let jump = std::mem::take(&mut app.jump_to_latest);
+        if jump
+            || (!ui.is_scrolled_to_end(&log)
+                && ui
+                    .button(t!("chat-latest"))
+                    .icon(IconName::ArrowDown)
+                    .icon_only()
+                    .outline()
+                    .tooltip(t!("chat-latest"))
+                    .self_end()
+                    .justify_self_center()
+                    .mb(6)
+                    .clicked())
+        {
+            ui.scroll_to_end(&log);
+        }
+    });
 }
 
 // Each explicit follow-up gets a separate reply. Only fold completed activity,

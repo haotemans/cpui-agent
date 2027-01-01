@@ -6,17 +6,27 @@ use std::path::PathBuf;
 use cpui::{BaseColor, Options, Theme};
 use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp, brand};
 
-fn main() -> Result<(), cpui::Error> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = launch(env::args().skip(1))?;
+    cpui::run(window_options(&app), app)?;
+    Ok(())
+}
+
+fn launch(
+    mut args: impl Iterator<Item = String>,
+) -> Result<CpuiAgentApp, Box<dyn std::error::Error>> {
     let mut config = AppLaunchConfig::default_desktop();
 
-    let mut args = env::args().skip(1);
+    let mut directory = None;
+    let mut demo_chats = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" => {
                 if let Some(dir) = args.next() {
-                    config.data_dir = PathBuf::from(dir);
+                    directory = Some(PathBuf::from(dir));
                 }
             }
+            "--demo-chats" => demo_chats = true,
             "--demo" => {
                 config.auto_run_demo = true;
             }
@@ -24,9 +34,25 @@ fn main() -> Result<(), cpui::Error> {
         }
     }
 
-    // The workspace supplies the language and appearance for the first frame.
-    let app = CpuiAgentApp::new(config);
-    cpui::run(window_options(&app), app)
+    if demo_chats {
+        let Some(directory) = directory.filter(|_| !config.auto_run_demo) else {
+            return Err(
+                "Use --demo-chats with --data-dir <new directory> and without --demo.".into(),
+            );
+        };
+        // Create exclusively, before opening any workspace. Never reset a previous preview.
+        let path = std::path::absolute(directory)?;
+        std::fs::create_dir(&path)?;
+        config.data_dir = path;
+    } else if let Some(path) = directory {
+        config.data_dir = path;
+    }
+
+    let mut app = CpuiAgentApp::new(config);
+    if demo_chats {
+        app.launch_demo_chats()?;
+    }
+    Ok(app)
 }
 
 fn window_options(app: &CpuiAgentApp) -> Options {
@@ -54,6 +80,26 @@ mod tests {
     use cpui_agent_persistence::{JsonFileStore, UiLanguage};
 
     use super::*;
+
+    #[test]
+    fn conversation_preview_never_resets_an_existing_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("workspace.json");
+        std::fs::write(&saved, "keep").unwrap();
+        assert!(launch(["--demo-chats".to_string()].into_iter()).is_err());
+        assert!(
+            launch(
+                [
+                    "--demo-chats".to_string(),
+                    "--data-dir".into(),
+                    dir.path().display().to_string()
+                ]
+                .into_iter()
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(saved).unwrap(), "keep");
+    }
 
     #[test]
     fn native_window_uses_saved_appearance_and_language_at_launch() {
