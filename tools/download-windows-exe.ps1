@@ -85,7 +85,7 @@ if ($mode -eq "run") {
         # Resolve the name within the selected run, including builds before the rename.
         $names = @(gh api "repos/$Repo/actions/runs/$RunId/artifacts" --jq '.artifacts[].name')
         if ($LASTEXITCODE -ne 0) { throw "Could not list artifacts for run #$RunId." }
-        $ArtifactName = "stacksail-windows-x64", "cpui-agent-windows-x64" |
+        $ArtifactName = "yi-windows-x64", "cpui-agent-windows-x64" |
             Where-Object { $_ -in $names } | Select-Object -First 1
         if (!$ArtifactName) { throw "No Windows artifact in run #$RunId." }
     }
@@ -121,7 +121,7 @@ foreach ($line in Get-Content $sumsPath) {
     if ($actual -ne $expected) {
         throw "SHA-256 mismatch for ${fileName}: expected $expected, got $actual"
     }
-    if ($fileName -in "stacksail.exe", "cpui-agent.exe") { $verifiedExe = $fileName }
+    if ($fileName -in "yi.exe", "cpui-agent.exe") { $verifiedExe = $fileName }
     Write-Host "  OK  $fileName"
 }
 

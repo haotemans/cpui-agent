@@ -1,6 +1,6 @@
 ## Navigation
 
-app-title = StackSail
+app-title = Yi
 switch-language = 简体中文
 nav-board = Fleet Board
 nav-agents = Agents
@@ -74,8 +74,8 @@ demo-report-prompt = After { $id } merges, verify discount cap and split_total g
 fleet-launched = Launched demo fleet: { $first }, { $second }, { $third } (waiting on { $first })
 adapter-mvp = Scripted MVP (Fail -> Repair)
 adapter-fast = Scripted Fast (Direct Pass)
-adapter-advisor = StackSail Native Agent (Lead Advisor)
-adapter-deputy = StackSail Native Agent (Deputy)
+adapter-advisor = Yi Native Agent (Lead Advisor)
+adapter-deputy = Yi Native Agent (Deputy)
 
 ## Task status
 
@@ -146,7 +146,7 @@ agents-title = BYO-Agent Hub
 agents-detected = { $count } detected
 agents-enabled = { $count } enabled
 scan-installed = Scan Installed
-native-title = StackSail Native Agent & Adaptive Prompt Engine
+native-title = Yi Native Agent & Adaptive Prompt Engine
 preview-prompt = Preview Adaptive Prompt
 native-help = Reality-driven 4-part briefs (Objective, optional Process, Observed Reality, Handling Issues) — zero rigid roleplay. Calibrate lighter constraints for frontier models like Astra.
 stance = Stance

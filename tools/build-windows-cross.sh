@@ -29,7 +29,7 @@ if ! command -v zip >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Building stacksail.exe for $TARGET using linker $LINKER..."
+echo "Building yi.exe for $TARGET using linker $LINKER..."
 echo "RUSTFLAGS=$CROSS_RUSTFLAGS"
 
 WINDRES="${WINDRES:-x86_64-w64-mingw32-windres}" \
@@ -37,7 +37,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$LINKER" \
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$CROSS_RUSTFLAGS" \
   cargo build --release -p cpui-agent-app --target "$TARGET"
 
-EXE_SRC="target/$TARGET/release/stacksail.exe"
+EXE_SRC="target/$TARGET/release/yi.exe"
 if [[ ! -f "$EXE_SRC" ]]; then
   echo "Error: expected binary not found at $EXE_SRC" >&2
   exit 1
@@ -45,23 +45,23 @@ fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
-cp "$EXE_SRC" "$OUT_DIR/stacksail.exe"
+cp "$EXE_SRC" "$OUT_DIR/yi.exe"
 
-echo "Packaging $OUT_DIR/stacksail-windows-x64.zip..."
+echo "Packaging $OUT_DIR/yi-windows-x64.zip..."
 cp README.md "$OUT_DIR/README.md"
-(cd "$OUT_DIR" && zip -q -9 stacksail-windows-x64.zip stacksail.exe README.md && rm -f README.md)
+(cd "$OUT_DIR" && zip -q -9 yi-windows-x64.zip yi.exe README.md && rm -f README.md)
 
-(cd "$OUT_DIR" && sha256sum stacksail.exe stacksail-windows-x64.zip > SHA256SUMS.txt)
+(cd "$OUT_DIR" && sha256sum yi.exe yi-windows-x64.zip > SHA256SUMS.txt)
 
 echo ""
 echo "=== Binary Verification ==="
-file "$OUT_DIR/stacksail.exe"
+file "$OUT_DIR/yi.exe"
 
-OBJDUMP_OUT="$(x86_64-w64-mingw32-objdump -p "$OUT_DIR/stacksail.exe")"
+OBJDUMP_OUT="$(x86_64-w64-mingw32-objdump -p "$OUT_DIR/yi.exe")"
 SUBSYSTEM_LINE="$(printf '%s\n' "$OBJDUMP_OUT" | grep -E '^Subsystem[[:space:]]' | head -n 1 || true)"
 echo "$SUBSYSTEM_LINE"
 if ! printf '%s\n' "$SUBSYSTEM_LINE" | grep -qE '00000002|Windows GUI'; then
-  echo "Error: stacksail.exe is not marked as Windows GUI subsystem (00000002)." >&2
+  echo "Error: yi.exe is not marked as Windows GUI subsystem (00000002)." >&2
   exit 1
 fi
 
@@ -77,8 +77,8 @@ if [[ -n "$BAD_DLLS" ]]; then
 fi
 
 echo "--- Sizes ---"
-ls -lh "$OUT_DIR/stacksail.exe" "$OUT_DIR/stacksail-windows-x64.zip"
+ls -lh "$OUT_DIR/yi.exe" "$OUT_DIR/yi-windows-x64.zip"
 echo "--- SHA-256 ---"
 cat "$OUT_DIR/SHA256SUMS.txt"
 echo ""
-echo "SUCCESS: standalone Windows GUI binary ready at $OUT_DIR/stacksail.exe"
+echo "SUCCESS: standalone Windows GUI binary ready at $OUT_DIR/yi.exe"

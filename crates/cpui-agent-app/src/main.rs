@@ -30,7 +30,7 @@ fn main() -> Result<(), cpui::Error> {
     // Load the workspace language before constructing the native title.
     let app = CpuiAgentApp::new(config);
     let options = Options::new(brand::title())
-        .app_id("io.github.haotemans.StackSail")
+        .app_id("io.github.haotemans.Yi")
         .icon(brand::icon().clone())
         .size(1280, 820)
         .min_size(860, 580)

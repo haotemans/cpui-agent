@@ -21,8 +21,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     let store = JsonFileStore::new(tmp.path().join("workspace.json"));
     let mut ui = open(tmp.path());
     assert_eq!(ui.app.language, UiLanguage::SimplifiedChinese);
-    assert_eq!(brand::title(), "叠帆 StackSail");
-    assert!(ui.find(Role::Label, "叠帆 StackSail").is_some());
+    assert_eq!(brand::title(), "易");
+    assert!(ui.find(Role::Label, "易").is_some());
     assert!(ui.find(Role::Button, "打开仓库").is_some());
     assert!(ui.find(Role::Button, "运行演示").is_some());
     assert!(ui.find(Role::Button, "新会话").is_some());
@@ -49,8 +49,8 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.find(Role::Button, "批准并运行").is_some());
     assert!(ui.app.shell_pending_approval.is_some());
     ui.click(Role::Button, "English");
-    assert_eq!(brand::title(), "StackSail");
-    assert!(ui.find(Role::Label, "StackSail").is_some());
+    assert_eq!(brand::title(), "Yi");
+    assert!(ui.find(Role::Label, "Yi").is_some());
     assert!(ui.find(Role::Button, "Approve & Run").is_some());
     assert_eq!(
         ui.app.inline_error.as_ref().unwrap().to_string(),
@@ -69,7 +69,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     drop(ui);
 
     let mut ui = open(tmp.path());
-    assert_eq!(brand::title(), "StackSail");
+    assert_eq!(brand::title(), "Yi");
     assert!(ui.find(Role::Button, "Open Repo").is_some());
     assert!(ui.find(Role::RadioButton, "Fleet Board").is_some());
     ui.app.task_title_input = "用户草稿 project α".into();
@@ -78,7 +78,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.app.repair_instruction_input = "请保留这个字段".into();
     ui.resize(860, 580);
     ui.click(Role::Button, "简体中文");
-    assert_eq!(brand::title(), "叠帆 StackSail");
+    assert_eq!(brand::title(), "易");
     assert!(ui.find(Role::RadioButton, "任务看板").is_some());
     assert_eq!(ui.app.task_title_input, "用户草稿 project α");
     assert_eq!(ui.app.task_prompt_input, "Keep {prompt} unchanged");

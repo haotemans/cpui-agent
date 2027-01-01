@@ -6,7 +6,7 @@ use crate::types::WorkspaceError;
 
 const DEMO_README: &str = r#"# mini-pricing
 
-Tiny demo repository created by StackSail to demonstrate:
+Tiny demo repository created by Yi to demonstrate:
 
 1. Isolated Git worktree creation per task.
 2. Worker implementation followed by real `unittest` checks.

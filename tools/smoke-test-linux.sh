@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN="${1:-./target/debug/stacksail}"
+BIN="${1:-./target/debug/yi}"
 if [[ ! -x "$BIN" ]]; then
   echo "Error: binary not found or not executable: $BIN" >&2
   echo "Build it first with: cargo build -p cpui-agent-app" >&2
   exit 1
 fi
 
-TMP_DIR="$(mktemp -d /tmp/stacksail-smoke-XXXXXX)"
+TMP_DIR="$(mktemp -d /tmp/yi-smoke-XXXXXX)"
 STDERR_LOG="$TMP_DIR/stderr.log"
 cleanup() {
   rm -rf "$TMP_DIR"

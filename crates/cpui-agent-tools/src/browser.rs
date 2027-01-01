@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
-const USER_AGENT: &str = concat!("StackSail-AIBrowser/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Yi-AIBrowser/", env!("CARGO_PKG_VERSION"));
 const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RAW_DISPLAY_BYTES: usize = 64 * 1024;
 

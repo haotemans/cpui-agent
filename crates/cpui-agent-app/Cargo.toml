@@ -1,6 +1,6 @@
 [package]
 name = "cpui-agent-app"
-description = "StackSail multi-agent coding workspace"
+description = "Yi multi-agent coding workspace"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ name = "cpui_agent_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "stacksail"
+name = "yi"
 path = "src/main.rs"
 
 [dependencies]

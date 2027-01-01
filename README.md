@@ -1,12 +1,14 @@
-<img src="crates/cpui-agent-app/assets/icon.png" alt="StackSail" width="84" height="84">
+<img src="crates/cpui-agent-app/assets/icon.png" alt="易 · Yi" width="84" height="84">
 
-# StackSail · 叠帆
+# 易 · Yi
 
-**A native desktop workspace for coding with multiple agents.**
+**多智能体协作编程工作台**
 
-StackSail keeps project sessions on the left, the conversation in the center and diffs, checks and a terminal on the right. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
+在左侧管理项目和会话，在中间描述任务，在右侧查看差异、检查结果和终端。每个任务使用独立的 Git 工作树，改动由你确认后合并。
 
-The desktop opens in Simplified Chinese as **叠帆 StackSail**. Choose **English** in the toolbar for the English interface. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
+Yi keeps project sessions on the left, the conversation in the center and diffs, checks and a terminal on the right. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
+
+The desktop opens in Simplified Chinese as **易**. Choose **English** in the toolbar for the English interface. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
 
 ## CPUI desktop
 
@@ -14,7 +16,7 @@ The desktop uses CPUI 0.4.3 for the workspace, timeline, diff review, agent hub,
 
 ## Product direction
 
-- **StackSail Native Agent & Adaptive Prompting:** moves away from rigid persona roleplay (`"You are a ..."`) to reality-driven 4-part briefs (**Objective**, optional **Process**, **Observed Reality**, **Handling Issues**) calibrated to model capability (`Frontier (Astra / Low-Constraint)`, `Standard`, `Guided`). Runs natively as **Lead Advisor** or **Deputy (Co-Pilot)** alongside external agents.
+- **Yi Native Agent & Adaptive Prompting:** moves away from rigid persona roleplay (`"You are a ..."`) to reality-driven 4-part briefs (**Objective**, optional **Process**, **Observed Reality**, **Handling Issues**) calibrated to model capability (`Frontier (Astra / Low-Constraint)`, `Standard`, `Guided`). Runs natively as **Lead Advisor** or **Deputy (Co-Pilot)** alongside external agents.
 - **Bring-Your-Own-Agent (BYO-Agent) Hub:** auto-detect, edit install commands, stream installation logs, probe versions, enable/disable, or register any coding agent CLI (`pi`, `claude`, `codex`, `gemini`, `opencode`, `aider`, or custom scripts/binaries) without provider lock-in.
 - **Built-in AI-designed Shell:** structured command blocks scoped to the selected Git worktree or project root, safety policy guardrails (`Safe Read-Only` / `Workspace Scoped` / `Unrestricted`), automatic secret redaction, live streaming/cancel, and 1-click handoff to task prompts or repair steering.
 - **Built-in AI-designed Browser:** pure-Rust HTTP/HTTPS client (`ureq` + native TLS) with zero Electron/WebView — strips scripts/styles into a clean Reader view, assigns clickable `@e1`/`@e2` semantic element refs to links/forms, pretty-prints JSON, redacts cookie/auth headers, and exports token-budgeted AI snapshots straight into prompts or repairs.
@@ -56,10 +58,10 @@ if ($LASTEXITCODE -ne 0 -or !$runId) { throw "No successful Windows build found 
 $out = ".\dist\windows-$runId"
 if (Test-Path $out) { throw "Choose a fresh folder to avoid overwriting $out" }
 .\tools\download-windows-exe.ps1 -RunId $runId -OutDir $out
-if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+stacksail\.exe$' -Quiet)) {
+if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+yi\.exe$' -Quiet)) {
     throw "Missing executable checksum"
 }
-& "$out\stacksail.exe" --demo --data-dir "$PWD\dist\demo-$runId"
+& "$out\yi.exe" --demo --data-dir "$PWD\dist\demo-$runId"
 ```
 
 Optional CLI flags:
@@ -72,10 +74,10 @@ Optional CLI flags:
 ```text
 cpui-agent/
 ├── .github/workflows/
-│   ├── build-windows.yml   # Cloud build, package, upload & release Windows stacksail.exe
+│   ├── build-windows.yml   # Cloud build, package, upload & release Windows yi.exe
 │   └── ci.yml              # Format, Clippy, Linux/Windows tests & Xvfb smoke test
 ├── crates/
-│   ├── cpui-agent-app/          # StackSail binary, CPUI desktop shell, app icons & UI tests
+│   ├── cpui-agent-app/          # Yi binary, CPUI desktop shell, app icons & UI tests
 │   ├── cpui-agent-orchestrator/ # Multi-session coordinator, scheduler & live adapter sync
 │   ├── cpui-agent-persistence/  # Atomic local JSON store & interruption recovery
 │   ├── cpui-agent-runtime/      # Adaptive prompts, Native Agent, BYO-Agent catalog & CLI/JSONL adapters
@@ -92,8 +94,8 @@ cpui-agent/
 
 GitHub Actions builds the Windows x64 GUI executable on `windows-latest` via `.github/workflows/build-windows.yml`. An authorized Linux cloud runner can also cross-compile it with `tools/build-windows-cross.sh`. For debugging a particular commit, follow the [quick start](#quick-start) to avoid the download scripts' automatic fallback to an older release.
 
-- **Browser (Releases):** Open **Releases → latest `v*` release** and download `stacksail.exe` or `stacksail-windows-x64.zip` (plus `SHA256SUMS.txt`).
-- **Browser (Actions):** Open **Actions → Build Windows EXE → successful run for your commit → Artifacts → `stacksail-windows-x64`**.
+- **Browser (Releases):** Open **Releases → latest `v*` release** and download `yi.exe` or `yi-windows-x64.zip` (plus `SHA256SUMS.txt`).
+- **Browser (Actions):** Open **Actions → Build Windows EXE → successful run for your commit → Artifacts → `yi-windows-x64`**.
 - **PowerShell (Windows):**
   ```powershell
   # Download the latest successful build on main into a fresh directory
@@ -106,7 +108,7 @@ GitHub Actions builds the Windows x64 GUI executable on `windows-latest` via `.g
   ./tools/download-windows-exe.sh --release latest
   ```
 - **Earlier builds** published as `cpui-agent-windows-x64` still download as `cpui-agent.exe`. Both scripts print the verified path and require an empty or new output directory.
-- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `stacksail.exe`, `stacksail-windows-x64.zip`, and `SHA256SUMS.txt` when GitHub Actions runners are enabled.
+- **Tagged releases (`v*`):** Automatically publish a GitHub Release with `yi.exe`, `yi-windows-x64.zip`, and `SHA256SUMS.txt` when GitHub Actions runners are enabled.
 
 ## MVP milestone
 
@@ -128,7 +130,7 @@ Demonstrated end-to-end in the CPUI desktop application with `ScriptedAdapter` a
 - [x] Build multi-agent Fleet Board, concurrency scheduler, DAG dependencies, human steering, and interrupted session recovery.
 - [x] Implement Pi-compatible subprocess JSONL adapter (`ProcessJsonlAdapter`) and multi-adapter registry.
 - [x] Add BYO-Agent Hub (auto-detect, install, probe, custom registration) with universal `CliAgentAdapter`.
-- [x] Add StackSail Native Agent (`Lead Advisor` / `Deputy`) and reality-driven 4-part capability-adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`).
+- [x] Add Yi Native Agent (`Lead Advisor` / `Deputy`) and reality-driven 4-part capability-adaptive prompting (`Frontier / Astra`, `Standard`, `Guided`).
 - [x] Build integrated pure-Rust AI-designed Shell and AI-designed Browser inside CPUI.
 
 ## References

@@ -24,20 +24,28 @@ fn main() {
     let script = include_str!("assets/windows.rc")
         .replace("@NUMERIC_VERSION@", numeric)
         .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
-    fs::write(out.join("stacksail.rc"), script).unwrap();
+    fs::write(out.join("yi.rc"), script).unwrap();
     fs::copy("assets/icon.ico", out.join("icon.ico")).unwrap();
 
     let target = env::var("TARGET").unwrap();
     let (mut command, object) = if target.ends_with("-msvc") {
         let mut rc =
             find_msvc_tools::find(&target, "rc.exe").unwrap_or_else(|| Command::new("rc.exe"));
-        rc.args(["/nologo", "/fo", "stacksail.res", "stacksail.rc"]);
-        (rc, "stacksail.res")
+        rc.args(["/nologo", "/fo", "yi.res", "yi.rc"]);
+        (rc, "yi.res")
     } else {
         println!("cargo:rerun-if-env-changed=WINDRES");
         let mut windres = Command::new(env::var_os("WINDRES").unwrap_or_else(|| "windres".into()));
-        windres.args(["-O", "coff", "-i", "stacksail.rc", "-o", "stacksail.o"]);
-        (windres, "stacksail.o")
+        windres.args([
+            "--codepage=65001",
+            "-O",
+            "coff",
+            "-i",
+            "yi.rc",
+            "-o",
+            "yi.o",
+        ]);
+        (windres, "yi.o")
     };
     let status = command
         .current_dir(&out)
@@ -47,8 +55,5 @@ fn main() {
         status.success(),
         "Windows resource compilation failed: {status}"
     );
-    println!(
-        "cargo:rustc-link-arg-bin=stacksail={}",
-        out.join(object).display()
-    );
+    println!("cargo:rustc-link-arg-bin=yi={}", out.join(object).display());
 }

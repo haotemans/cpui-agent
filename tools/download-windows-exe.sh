@@ -92,7 +92,7 @@ fi
 if [[ "$MODE" == "run" ]]; then
   if [[ -z "$ARTIFACT_NAME" ]]; then
     names="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
-    for name in stacksail-windows-x64 cpui-agent-windows-x64; do
+    for name in yi-windows-x64 cpui-agent-windows-x64; do
       if grep -Fxq "$name" <<< "$names"; then
         ARTIFACT_NAME="$name"
         break
@@ -117,7 +117,7 @@ else
   (cd "$OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 fi
 
-for exe in stacksail.exe cpui-agent.exe; do
+for exe in yi.exe cpui-agent.exe; do
   if [[ -f "$OUT_DIR/$exe" ]] && awk -v exe="$exe" '$2 == exe { found = 1 } END { exit !found }' "$OUT_DIR/SHA256SUMS.txt"; then
     echo "Ready: $OUT_DIR/$exe"
     exit 0
