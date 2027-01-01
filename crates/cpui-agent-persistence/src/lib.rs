@@ -232,7 +232,6 @@ impl JsonFileStore {
                     .join("Local")
                     .join("cpui-agent");
             }
-            return env::temp_dir().join("cpui-agent");
         }
         #[cfg(not(windows))]
         {
@@ -245,8 +244,8 @@ impl JsonFileStore {
                     .join("share")
                     .join("cpui-agent");
             }
-            env::temp_dir().join("cpui-agent")
         }
+        env::temp_dir().join("cpui-agent")
     }
 
     pub fn load(&self) -> Result<PersistedWorkspace, PersistenceError> {
