@@ -125,3 +125,28 @@ fn connection_errors_and_credential_echoes_fail_without_leaking_the_key() {
     assert_eq!(connection.probe().unwrap_err(), "HTTP 500");
     assert_eq!(mock.requests.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn loopback_model_waits_for_the_body_when_headers_arrive_first() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let mock = Model::replies(&["OK"]);
+    let addr = mock.connection.endpoint.strip_prefix("http://").unwrap();
+    let mut conn = TcpStream::connect(addr).unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let body = r#"{"model":"yi-test"}"#;
+    write!(
+        conn,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    // The accept loop polls every 4 ms. Ensure it has time to read just the header.
+    std::thread::sleep(Duration::from_millis(125));
+    conn.write_all(body.as_bytes()).unwrap();
+    let mut response = String::new();
+    conn.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert_eq!(mock.requests.lock().unwrap()[0]["body"]["model"], "yi-test");
+}

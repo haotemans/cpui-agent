@@ -30,6 +30,9 @@ impl Model {
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
                 if let Ok((mut stream, _)) = listener.accept() {
+                    // Only accept() should poll. In particular Winsock can pass a
+                    // listener's nonblocking mode to the accepted connection.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();
@@ -46,15 +49,13 @@ impl Model {
                         );
                         continue;
                     };
-                    let data=if path.ends_with("/chat/completions"){
-                        json!({"choices":[{"message":{"content":answer}}]})
-                    }else if path.ends_with("/responses"){
-                        json!({"output":[{"type":"message","content":[{"type":"output_text","text":answer}]}]})
-                    }else if path.ends_with("/messages"){
-                        json!({"content":[{"type":"text","text":answer}]})
-                    }else if path.ends_with("/api/chat"){
-                        json!({"message":{"content":answer}})
-                    }else{json!({})}.to_string();
+                    let data = match path.as_str() {
+                        p if p.ends_with("/chat/completions") => json!({"choices":[{"message":{"content":answer}}]}),
+                        p if p.ends_with("/responses") => json!({"output":[{"type":"message","content":[{"type":"output_text","text":answer}]}]}),
+                        p if p.ends_with("/messages") => json!({"content":[{"type":"text","text":answer}]}),
+                        p if p.ends_with("/api/chat") => json!({"message":{"content":answer}}),
+                        _=>json!({}),
+                    }.to_string();
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -77,8 +78,12 @@ impl Model {
 impl Drop for Model {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.thread.take() {
-            handle.join().unwrap();
+        if let Some(handle) = self.thread.take()
+            && let Err(cause) = handle.join()
+            && !std::thread::panicking()
+        {
+            // Preserve the first failure instead of aborting on a second panic during cleanup.
+            std::panic::resume_unwind(cause);
         }
     }
 }
