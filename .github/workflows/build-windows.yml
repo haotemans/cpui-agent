@@ -64,7 +64,11 @@ jobs:
           Copy-Item $exeSrc $exeDst -Force
 
           $zipPath = Join-Path $outDir "yi-windows-x64.zip"
-          Compress-Archive -Path $exeDst, "README.md" -DestinationPath $zipPath -Force
+          $logo = "crates/cpui-agent-app/assets/icon.png"
+          $readme = Join-Path $env:RUNNER_TEMP "README.md"
+          (Get-Content -Raw -LiteralPath "README.md").Replace($logo, "icon.png") |
+            Set-Content -LiteralPath $readme -Encoding utf8NoBOM -NoNewline
+          Compress-Archive -Path $exeDst, $readme, $logo -DestinationPath $zipPath -Force
 
           $exeHash = (Get-FileHash -Algorithm SHA256 -Path $exeDst).Hash.ToLowerInvariant()
           $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()

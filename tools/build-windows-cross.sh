@@ -48,8 +48,9 @@ mkdir -p "$OUT_DIR"
 cp "$EXE_SRC" "$OUT_DIR/yi.exe"
 
 echo "Packaging $OUT_DIR/yi-windows-x64.zip..."
-cp README.md "$OUT_DIR/README.md"
-(cd "$OUT_DIR" && zip -q -9 yi-windows-x64.zip yi.exe README.md && rm -f README.md)
+sed 's|crates/cpui-agent-app/assets/icon.png|icon.png|g' README.md > "$OUT_DIR/README.md"
+zip -q -9 -j "$OUT_DIR/yi-windows-x64.zip" "$OUT_DIR/yi.exe" "$OUT_DIR/README.md" crates/cpui-agent-app/assets/icon.png
+rm -f "$OUT_DIR/README.md"
 
 (cd "$OUT_DIR" && sha256sum yi.exe yi-windows-x64.zip > SHA256SUMS.txt)
 
