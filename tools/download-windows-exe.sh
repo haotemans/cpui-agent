@@ -6,7 +6,7 @@ WORKFLOW="build-windows.yml"
 BRANCH="main"
 RUN_ID=""
 RELEASE_TAG=""
-ARTIFACT_NAME="cpui-agent-windows-x64"
+ARTIFACT_NAME=""
 OUT_DIR="dist/windows"
 
 usage() {
@@ -18,6 +18,7 @@ Options:
   --branch <branch>     Branch to search for latest successful Actions build (default: main)
   --run-id <id>         Specific GitHub Actions run ID
   --release <tag>       Specific GitHub Release tag (or "latest", including pre-releases)
+  --artifact <name>     Override the detected Actions artifact name
   --out <dir>           Output directory (default: dist/windows)
   -h, --help            Show this help message
 EOF
@@ -29,6 +30,7 @@ while [[ $# -gt 0 ]]; do
     --branch) BRANCH="$2"; shift 2 ;;
     --run-id) RUN_ID="$2"; shift 2 ;;
     --release) RELEASE_TAG="$2"; shift 2 ;;
+    --artifact) ARTIFACT_NAME="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -81,10 +83,26 @@ else
   fi
 fi
 
-rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
+if [[ -n "$(ls -A "$OUT_DIR")" ]]; then
+  echo "Error: choose a fresh --out directory to preserve the files in '$OUT_DIR'." >&2
+  exit 1
+fi
 
 if [[ "$MODE" == "run" ]]; then
+  if [[ -z "$ARTIFACT_NAME" ]]; then
+    names="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+    for name in stacksail-windows-x64 cpui-agent-windows-x64; do
+      if grep -Fxq "$name" <<< "$names"; then
+        ARTIFACT_NAME="$name"
+        break
+      fi
+    done
+    if [[ -z "$ARTIFACT_NAME" ]]; then
+      echo "Error: no Windows artifact in run #$RUN_ID." >&2
+      exit 1
+    fi
+  fi
   echo "Downloading artifact '$ARTIFACT_NAME' from run #$RUN_ID into '$OUT_DIR'..."
   gh run download "$RUN_ID" -R "$REPO" -n "$ARTIFACT_NAME" -D "$OUT_DIR"
 else
@@ -92,10 +110,18 @@ else
   gh release download "$RELEASE_TAG" -R "$REPO" -D "$OUT_DIR" --clobber
 fi
 
-if [[ -f "$OUT_DIR/SHA256SUMS.txt" ]] && command -v sha256sum >/dev/null 2>&1; then
-  echo "Verifying SHA-256 checksums..."
+echo "Verifying SHA-256 checksums..."
+if command -v sha256sum >/dev/null 2>&1; then
   (cd "$OUT_DIR" && sha256sum -c SHA256SUMS.txt)
+else
+  (cd "$OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 fi
 
-echo ""
-echo "Ready: $OUT_DIR/cpui-agent.exe"
+for exe in stacksail.exe cpui-agent.exe; do
+  if [[ -f "$OUT_DIR/$exe" ]] && awk -v exe="$exe" '$2 == exe { found = 1 } END { exit !found }' "$OUT_DIR/SHA256SUMS.txt"; then
+    echo "Ready: $OUT_DIR/$exe"
+    exit 0
+  fi
+done
+echo "Error: missing executable checksum." >&2
+exit 1

@@ -3,8 +3,8 @@ use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineEntry, TimelineKin
 use cpui_agent_runtime::NativeStance;
 
 use crate::app::{CpuiAgentApp, PendingToast, ViewMode, tinted};
-use crate::i18n;
 use crate::views::{sidebar::render_status_badge, workspace::render_timeline};
+use crate::{brand, i18n};
 
 pub(super) fn render_chat(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<&TaskRecord>) {
     let t = ui.theme();
@@ -96,20 +96,13 @@ pub(super) fn render_chat(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: Option<
 }
 
 fn welcome(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
-    let t = ui.theme();
     ui.column()
         .w_fill()
         .px(18)
         .gap(12)
         .items_center()
         .children(|ui| {
-            ui.column()
-                .p(12)
-                .bg(tinted(t.surface, t.accent, 0.09))
-                .rounded_lg()
-                .children(|ui| {
-                    ui.icon(IconName::Sparkle).size(26).text_color(t.accent);
-                });
+            ui.image(brand::icon()).size(56, 56);
             ui.text(t!("intro-title")).text_size(23).font_semibold();
             ui.text(if app.selected_project().is_some() {
                 t!("intro-subtitle")

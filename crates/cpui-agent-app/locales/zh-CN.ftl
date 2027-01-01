@@ -1,5 +1,6 @@
 ## Navigation
 
+app-title = 叠帆 StackSail
 switch-language = English
 nav-board = 任务看板
 nav-agents = 智能体
@@ -145,7 +146,7 @@ agents-title = 智能体管理
 agents-detected = 已检测到 { $count } 个
 agents-enabled = 已启用 { $count } 个
 scan-installed = 扫描已安装的智能体
-native-title = CPUI 内置智能体与自适应提示词
+native-title = 叠帆内置智能体与自适应提示词
 preview-prompt = 预览自适应提示词
 native-help = 提示词根据目标、可选的执行步骤、已知事实和问题处理方式生成。对 Astra 等能力较强的模型，可以减少约束。
 stance = 角色

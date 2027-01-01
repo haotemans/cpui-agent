@@ -4,7 +4,7 @@ use std::env;
 use std::path::PathBuf;
 
 use cpui::{BaseColor, Options, Theme};
-use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
+use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp, brand};
 
 fn main() -> Result<(), cpui::Error> {
     let mut config = AppLaunchConfig::default_desktop();
@@ -27,12 +27,15 @@ fn main() -> Result<(), cpui::Error> {
     let light = Theme::light().with_base_color(BaseColor::Slate);
     let dark = Theme::dark().with_base_color(BaseColor::Slate);
 
-    let options = Options::new("CPUI Agent")
+    // Load the workspace language before constructing the native title.
+    let app = CpuiAgentApp::new(config);
+    let options = Options::new(brand::title())
+        .app_id("io.github.haotemans.StackSail")
+        .icon(brand::icon().clone())
         .size(1280, 820)
         .min_size(860, 580)
         .centered()
         .themes(light, dark);
 
-    let app = CpuiAgentApp::new(config);
     cpui::run(options, app)
 }

@@ -31,7 +31,7 @@ use cpui_agent_workspace::{
 };
 
 use crate::i18n::{self, choices};
-use crate::views;
+use crate::{brand, views};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -1349,6 +1349,7 @@ impl CpuiAgentApp {
         let default_prompt = self.task_prompt_input == t!("demo-prompt").to_string();
         if ui.set_language(next.tag()) {
             self.language = next;
+            ui.set_title(brand::title());
             if default_title {
                 self.task_title_input = t!("demo-title").to_string();
             }
@@ -1575,8 +1576,8 @@ impl CpuiAgentApp {
                     }
                 }
                 if width >= 1024.0 {
-                    ui.icon(IconName::Layers).size(18).text_color(t.accent);
-                    ui.text("CPUI Agent").font_semibold().text_size(16);
+                    ui.image(brand::icon()).size(22, 22);
+                    ui.text(t!("app-title")).font_semibold().text_size(16);
                 }
                 let mut mode = self.view_mode;
                 ui.segmented(&mut mode).small().children(|s| {

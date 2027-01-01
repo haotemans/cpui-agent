@@ -1,21 +1,21 @@
 # Tools
 
-Utility scripts for building, downloading cloud artifacts, and verifying **CPUI Agent**.
+Utility scripts for building, downloading cloud artifacts, and verifying **StackSail (叠帆)**.
 
-Run all compilation and build-dependent checks in the cloud. For local debugging, [download the build for your commit](../README.md#quick-start) and run the verified executable directly. Use a fresh output directory because the downloaders replace it.
+Run all compilation and build-dependent checks in the cloud. For local debugging, [download the build for your commit](../README.md#quick-start) and run the verified executable directly. Use a fresh output directory. Both downloaders also recognize the legacy `cpui-agent-windows-x64` artifact and display the verified executable path for the selected build.
 
 | Script | Platform | Purpose |
 | --- | --- | --- |
-| `build-windows-cross.sh` | Linux cloud runner | Cross-compile standalone Windows x64 `cpui-agent.exe` (`x86_64-pc-windows-gnu`), package ZIP + `SHA256SUMS.txt` into `dist/windows/`, and verify GUI subsystem & zero MinGW DLL dependencies. |
-| `download-windows-exe.ps1` | Windows (PowerShell) | Download `cpui-agent.exe` from the latest successful `build-windows.yml` Actions run (or fall back automatically to the latest GitHub Release / pre-release) and verify `SHA256SUMS.txt`. |
+| `build-windows-cross.sh` | Linux cloud runner | Cross-compile standalone Windows x64 `stacksail.exe` (`x86_64-pc-windows-gnu`), package ZIP + `SHA256SUMS.txt` into `dist/windows/`, and verify GUI subsystem & zero MinGW DLL dependencies. |
+| `download-windows-exe.ps1` | Windows (PowerShell) | Download `stacksail.exe` from the latest successful `build-windows.yml` Actions run (or fall back automatically to the latest GitHub Release / pre-release) and verify `SHA256SUMS.txt`. |
 | `download-windows-exe.sh` | Linux / macOS / Git Bash | Bash equivalent of `download-windows-exe.ps1` using `gh`. |
-| `smoke-test-linux.sh` | Linux cloud runner | Launch `./target/debug/cpui-agent` under `xvfb-run` for 3 seconds and verify clean startup (exit code `124`). |
+| `smoke-test-linux.sh` | Linux cloud runner | Launch `./target/debug/stacksail` under `xvfb-run` for 3 seconds and verify clean startup (exit code `124`). |
 
 ## Prerequisites
 
 - `download-windows-exe.*` requires the [GitHub CLI (`gh`)](https://cli.github.com/) signed in with access to `haotemans/cpui-agent`.
 - `build-windows-cross.sh` requires `gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`, `zip`, and `rustup target add x86_64-pc-windows-gnu`.
-- `smoke-test-linux.sh` requires `xvfb`, `libxkbcommon-x11-0` (Ubuntu package names), and a built `./target/debug/cpui-agent` binary on the cloud runner.
+- `smoke-test-linux.sh` requires `xvfb`, `libxkbcommon-x11-0` (Ubuntu package names), and a built `./target/debug/stacksail` binary on the cloud runner.
 
 ## Usage
 
@@ -45,10 +45,14 @@ Run all compilation and build-dependent checks in the cloud. For local debugging
 ./tools/download-windows-exe.sh --branch feat/cpui-mvp
 ```
 
+### Windows desktop resources
+
+The CPUI window and workspace share `crates/cpui-agent-app/assets/icon.png`. The Windows cloud build embeds the corresponding multi-size `icon.ico` and the Cargo package version in the executable via `assets/windows.rc`. MSVC uses the Windows SDK resource compiler. The Linux cross-build script sets `WINDRES` to the MinGW-w64 resource compiler by default.
+
 ### Linux cloud runner only
 
 ```bash
-# Cross-compile standalone Windows x64 cpui-agent.exe
+# Cross-compile standalone Windows x64 stacksail.exe
 ./tools/build-windows-cross.sh
 
 # Headless desktop launch smoke test

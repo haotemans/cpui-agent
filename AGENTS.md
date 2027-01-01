@@ -1,8 +1,10 @@
 # AGENTS.md
 
-Engineering guidelines and repository invariants for coding agents working on **CPUI Agent**.
+Engineering guidelines and repository invariants for coding agents working on **StackSail (叠帆)**.
 
 ## 1. Purpose & Non-Negotiable Principles
+
+- **Desktop identity.** Use `叠帆 StackSail` in Simplified Chinese and `StackSail` in English. Keep the window, toolbar and welcome screen on the shared icon in `crates/cpui-agent-app/assets/icon.png`. Its 256 px image must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
 
 - **Cloud builds only.** Never compile on the local machine. Build and test in the cloud, then download the matching executable for local debugging (see §5).
 - **CPUI-first:** Build all desktop UI (workspace shell, session views, task timeline, diff review, approval UI) with **`cpui` (`0.4.3`)**, the Rust CPU-rendered immediate-mode UI framework. Never substitute Electron, WebView, Tauri, GPUI, iced, or egui.
@@ -55,9 +57,9 @@ Engineering guidelines and repository invariants for coding agents working on **
 ### Local workflow
 
 1. Edit and review locally. Do not run `cargo build`, `cargo run`, `cargo check`, `cargo test`, `cargo clippy`, cross-compilation scripts, or IDE tasks that compile code locally.
-2. Push the feature branch and check the cloud jobs for the intended commit. Use **Build Windows EXE** (`.github/workflows/build-windows.yml`) for the `cpui-agent-windows-x64` artifact. An authorized Linux cloud runner can also use `tools/build-windows-cross.sh`.
+2. Push the feature branch and check the cloud jobs for the intended commit. Use **Build Windows EXE** (`.github/workflows/build-windows.yml`) for the `stacksail-windows-x64` artifact. An authorized Linux cloud runner can also use `tools/build-windows-cross.sh`.
 3. Download the matching build into a fresh directory under `dist/`. For Actions, pin the run with `tools/download-windows-exe.ps1 -RunId <id>` or `tools/download-windows-exe.sh --run-id <id>`. Verify the executable against `SHA256SUMS.txt` before running it. See the [PowerShell quick start](README.md#quick-start).
-4. Launch the downloaded `cpui-agent.exe` directly and attach a debugger if needed. For a smoke test, use `--demo --data-dir <absolute-path>` with a fresh directory so Git resolves the demo worktrees correctly. After source changes, repeat the cloud build and download.
+4. Launch the downloaded `stacksail.exe` directly and attach a debugger if needed. For a smoke test, use `--demo --data-dir <absolute-path>` with a fresh directory so Git resolves the demo worktrees correctly. After source changes, repeat the cloud build and download.
 
 If the cloud build fails or the matching artifact is unavailable, report the blocker. Never substitute an older release or fall back to local compilation.
 
