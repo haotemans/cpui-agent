@@ -339,10 +339,16 @@ impl Terminal {
         if self.updated.elapsed() < SETTLE || self.transport.latest() != self.revision {
             return true;
         }
+        // An approved answer can still be queued in the PTY writer. The
+        // prompt it answers is not a new request for input. Only interpret
+        // a challenge after output actually advances past the submitted line.
+        let sent_at = self.delegate.as_ref().and_then(|d| d.sent_at);
+        if sent_at == Some(self.revision) {
+            return true;
+        }
         let ready = self.at_prompt();
         if !ready {
-            let after_input = self.delegate.as_ref().is_some_and(|d| d.sent_at.is_some());
-            let asks_for_input = after_input
+            let asks_for_input = sent_at.is_some()
                 && self
                     .current_line()
                     .trim_end()
@@ -401,14 +407,12 @@ impl Terminal {
             return true;
         }
         agent.waiting_for_change = None;
-        if let Some(rev) = agent.sent_at {
-            // Slow commands can run for minutes. Keep observing until the
-            // actual shell returns, yielding immediately on a human challenge.
-            if self.revision == rev || !ready {
-                return true;
-            }
-            agent.sent_at = None;
+        // Slow commands can run for minutes. Wait for the prompt without
+        // billing more planner turns for a program that is still running.
+        if sent_at.is_some() && !ready {
+            return true;
         }
+        agent.sent_at = None;
         if agent.turns >= MAX_STEPS {
             self.stop(Control::Limit);
             return false;

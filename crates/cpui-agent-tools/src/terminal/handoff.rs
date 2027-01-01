@@ -128,6 +128,10 @@ pub(super) fn needs_human(line: &str) -> bool {
         "verification code",
         "one-time",
         "enter pin",
+        "pin:",
+        "pin：",
+        "otp：",
+        "two-factor code",
         "enter code",
         "api key",
         "api_key",
@@ -164,6 +168,7 @@ pub(super) fn needs_human(line: &str) -> bool {
 
 pub fn screen_for_agent(screen: &str) -> String {
     let mut pem = false;
+    let mut hide_answer = false;
     let mut lines = Vec::new();
     for line in screen.lines() {
         if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
@@ -177,29 +182,36 @@ pub fn screen_for_agent(screen: &str) -> String {
             continue;
         }
         let lower = line.to_ascii_lowercase();
-        if [
-            "password",
-            "passwd",
-            "passphrase",
-            "passcode",
-            "verification code",
-            "one-time code",
-            "private key",
-            "api_key",
-            "apikey",
-            "api-key",
-            "token",
-            "secret",
-            "authorization:",
-            "cookie:",
-            "密钥",
-            "密码",
-            "校验码",
-            "验证码",
-            "令牌",
-        ]
-        .iter()
-        .any(|p| lower.contains(p))
+        let challenge = needs_human(line);
+        let after_challenge = hide_answer;
+        // Some tools echo the answer on the next line, or below a blank row.
+        hide_answer = (challenge && line.trim_end().ends_with([':', '：', '?', '？']))
+            || (after_challenge && line.trim().is_empty());
+        if challenge
+            || after_challenge
+            || [
+                "password",
+                "passwd",
+                "passphrase",
+                "passcode",
+                "verification code",
+                "one-time code",
+                "private key",
+                "api_key",
+                "apikey",
+                "api-key",
+                "token",
+                "secret",
+                "authorization:",
+                "cookie:",
+                "密钥",
+                "密码",
+                "校验码",
+                "验证码",
+                "令牌",
+            ]
+            .iter()
+            .any(|p| lower.contains(p))
         {
             lines.push("[REDACTED]".to_owned());
         } else {
@@ -263,6 +275,20 @@ mod tests {
         ] {
             assert!(!automatic(s), "{s}");
         }
+    }
+
+    #[test]
+    fn resuming_after_a_challenge_masks_inline_and_next_line_answers() {
+        let visible = screen_for_agent(
+            "Enter PIN: 673220\nOTP:\n\n440011\n口令：\n示例口令值\nVerification code: 411321\nready",
+        );
+        assert!(!visible.contains("673220"));
+        assert!(!visible.contains("440011"));
+        assert!(!visible.contains("示例口令值"));
+        assert!(!visible.contains("411321"));
+        assert!(visible.ends_with("ready"));
+        let bounded = screen_for_agent(&"常".repeat(5000));
+        assert!(bounded.len() <= 8192 && bounded.ends_with('常'));
     }
 
     #[test]

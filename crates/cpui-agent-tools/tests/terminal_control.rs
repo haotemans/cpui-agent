@@ -183,6 +183,10 @@ fn agent_can_answer_in_a_human_started_process_only_after_review() {
     until(&mut t, |t| matches!(t.control(), Control::Approval(_)));
     assert_eq!(t.current_line().trim_end(), "Tag:");
     assert!(t.approve());
+    // Render again before consuming PTY output, exactly as a second CPUI
+    // layout pass can. The old request must not force a spurious handback.
+    assert!(t.advance());
+    assert_eq!(t.control(), &Control::Observing);
     until(&mut t, |t| matches!(t.control(), Control::Finished(_)));
     assert_eq!(t.process(), &pid);
     assert!(t.input("echo 已接回\r".as_bytes()));
