@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">易 · Yi</title>
+  <desc id="desc">黑白双鱼共用一个中心，旋转半周相互重合。每条鱼的叶形内纹取自另一条鱼的颜色。</desc>
+  <defs>
+    <path id="body" d="M22 176 V138 Q22 22 138 22 H234 Q232 51 202 80 Q157 80 128 128 Q99 176 54 176Z"/>
+    <g id="pair">
+      <use xlink:href="#body"/>
+      <use xlink:href="#body" transform="rotate(180 128 128)"/>
+    </g>
+    <g id="fish">
+      <use xlink:href="#body"/>
+      <path fill="currentColor" d="M58 122 Q74 60 150 60 Q134 122 58 122Z"/>
+    </g>
+  </defs>
+  <g stroke-linejoin="round">
+    <use xlink:href="#pair" fill="#fff" stroke="#fff" stroke-width="28"/>
+    <use xlink:href="#pair" fill="#000" stroke="#000" stroke-width="18"/>
+  </g>
+  <use id="yang" xlink:href="#fish" fill="#fff" color="#000"/>
+  <use id="yin" xlink:href="#fish" fill="#000" color="#fff" transform="rotate(180 128 128)"/>
+</svg>

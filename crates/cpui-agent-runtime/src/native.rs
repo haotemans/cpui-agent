@@ -101,8 +101,8 @@ pub struct NativeAgentAdapter {
 impl NativeAgentAdapter {
     pub fn new(config: NativeAgentConfig) -> Self {
         let display_name = match config.stance {
-            NativeStance::LeadAdvisor => "CPUI Native Agent (Lead Advisor)".to_string(),
-            NativeStance::Deputy => "CPUI Native Agent (Deputy)".to_string(),
+            NativeStance::LeadAdvisor => "Yi Native Agent (Lead Advisor)".to_string(),
+            NativeStance::Deputy => "Yi Native Agent (Deputy)".to_string(),
         };
         Self {
             config,

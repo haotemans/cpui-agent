@@ -7,356 +7,329 @@ use crate::i18n::choices;
 
 pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let (cwd, scope_label) = app.resolved_shell_cwd();
     let is_running = app.shell_running_id.is_some();
-
-    ui.column()
-        .fill()
-        .p(16)
-        .gap(12)
-        .bg(t.background)
-        .children(|ui| {
-            // Header
-            ui.row()
+    ui.column().fill().p(10).gap(8).children(|ui| {
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            let scope_changed = ui
+                .select(&mut app.shell_scope, &choices(SHELL_SCOPE_OPTIONS))
+                .small()
                 .w_fill()
-                .px(14)
-                .py(10)
-                .gap(10)
-                .items_center()
-                .flex_wrap()
-                .bg(t.surface)
-                .border(1, t.border)
-                .rounded_lg()
-                .children(|ui| {
-                    ui.icon(IconName::Terminal).size(18).text_color(t.accent);
-                    ui.heading(t!("nav-shell"));
-                    ui.badge(scope_label).icon(IconName::GitBranch);
-
-                    ui.spacer();
-
-                    ui.text(t!("scope")).text_sm().muted();
-                    ui.select(&mut app.shell_scope, &choices(SHELL_SCOPE_OPTIONS))
-                        .w(150)
-                        .small();
-
-                    ui.text(t!("shell-policy")).text_sm().muted();
-                    ui.select(&mut app.shell_policy, &choices(SHELL_POLICY_OPTIONS))
-                        .w(150)
-                        .small();
-
-                    if ui
-                        .button(t!("clear-blocks"))
-                        .icon(IconName::Trash)
-                        .outline()
-                        .small()
-                        .disabled(app.shell_blocks.is_empty() || is_running)
-                        .clicked()
-                    {
-                        app.shell_blocks.clear();
-                    }
-                });
-
-            ui.text(t!("cwd", path = cwd.display().to_string()))
-                .text_sm()
-                .mono()
-                .muted();
-
-            // Command bar
-            ui.column()
+                .tooltip(t!("scope"))
+                .changed();
+            let policy_changed = ui
+                .select(&mut app.shell_policy, &choices(SHELL_POLICY_OPTIONS))
+                .small()
                 .w_fill()
-                .p(12)
-                .gap(8)
-                .bg(t.surface)
-                .border(1, t.border)
-                .rounded_lg()
-                .children(|ui| {
-                    let mut submit_now = false;
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        let resp = ui
-                            .text_input(&mut app.shell_command_input)
-                            .placeholder(t!("command-hint"))
-                            .mono()
-                            .w_fill()
-                            .small();
-                        if resp.submitted() {
-                            submit_now = true;
-                        }
-
-                        if is_running {
-                            ui.spinner().size(14);
-                            if ui
-                                .button(t!("stop-command"))
-                                .icon(IconName::Stop)
-                                .danger()
-                                .small()
-                                .clicked()
-                            {
-                                app.cancel_shell_command();
-                            }
-                        } else if ui
-                            .button(t!("run-command"))
-                            .icon(IconName::Play)
-                            .primary()
-                            .small()
-                            .disabled(app.shell_command_input.trim().is_empty())
-                            .clicked()
-                        {
-                            submit_now = true;
-                        }
-                    });
-                    if submit_now {
-                        app.submit_shell_command(false);
-                    }
-
-                    ui.row()
-                        .w_fill()
-                        .gap(6)
-                        .items_center()
-                        .flex_wrap()
-                        .children(|ui| {
-                            ui.text(t!("quick")).text_sm().muted();
-                            if ui
-                                .button("git status")
-                                .outline()
-                                .small()
-                                .disabled(is_running)
-                                .clicked()
-                            {
-                                app.run_shell_preset("git status".to_string());
-                            }
-                            if ui
-                                .button("git diff --stat")
-                                .outline()
-                                .small()
-                                .disabled(is_running)
-                                .clicked()
-                            {
-                                app.run_shell_preset("git diff --stat".to_string());
-                            }
-                            let check_cmd = app.check_command_input.clone();
-                            if ui
-                                .button(t!("run-check"))
-                                .outline()
-                                .small()
-                                .disabled(is_running || check_cmd.trim().is_empty())
-                                .clicked()
-                            {
-                                app.run_shell_preset(check_cmd);
-                            }
-                        });
-                });
-
-            // Safety policy approval banner
-            if let Some((blocked_cmd, reason, risk)) = app.shell_pending_approval.clone() {
-                ui.column()
-                    .w_fill()
-                    .p(12)
-                    .gap(8)
-                    .bg(tinted(t.surface, t.warning, 0.12))
-                    .border(1, t.warning)
-                    .rounded_lg()
-                    .children(|ui| {
-                        ui.alert(t!(
-                            "policy-warning",
-                            risk = guard_text(&risk),
-                            reason = guard_text(&reason),
-                            command = &blocked_cmd
-                        ))
-                        .warning();
-                        ui.row().gap(8).items_center().children(|ui| {
-                            if ui
-                                .button(t!("approve-run"))
-                                .icon(IconName::Shield)
-                                .danger()
-                                .small()
-                                .clicked()
-                            {
-                                app.approve_pending_shell_command();
-                            }
-                            if ui.button(t!("dismiss")).outline().small().clicked() {
-                                app.shell_pending_approval = None;
-                            }
-                        });
-                    });
+                .tooltip(t!("shell-policy"))
+                .changed();
+            if scope_changed || policy_changed {
+                app.shell_pending_approval = None;
             }
-
-            // Structured blocks list (newest first)
-            let mut inject_prompt: Option<(String, String)> = None;
-            let mut inject_repair: Option<(String, String)> = None;
-
-            ui.scroll().fill().gap(10).children(|ui| {
-                if let Some(run_id) = &app.shell_running_id {
-                    ui.column()
-                        .w_fill()
-                        .p(12)
-                        .gap(6)
-                        .bg(tinted(t.surface, t.accent, 0.06))
-                        .border(1, t.accent)
-                        .rounded_lg()
-                        .children(|ui| {
-                            ui.row().gap(8).items_center().children(|ui| {
-                                ui.spinner().size(14);
-                                ui.badge(run_id.clone()).primary();
-                                ui.text(app.shell_running_command.clone()).mono();
-                            });
-                            if !app.shell_running_output.is_empty() {
-                                ui.text(app.shell_running_output.join("\n"))
-                                    .text_sm()
-                                    .mono();
-                            }
-                        });
-                }
-
-                if app.shell_blocks.is_empty() && app.shell_running_id.is_none() {
-                    ui.empty(t!("terminal-empty"))
-                        .icon(IconName::Terminal)
-                        .description(t!("terminal-help"));
-                    return;
-                }
-
-                for block in app.shell_blocks.iter().rev() {
-                    let bid = block.id.clone();
-                    let md = block.to_ai_context_markdown();
-                    ui.key(bid.as_str(), |ui| {
-                        let status_border = match block.status {
-                            ShellBlockStatus::Succeeded => t.border,
-                            ShellBlockStatus::Failed | ShellBlockStatus::TimedOut => t.danger,
-                            _ => t.warning,
-                        };
-                        ui.column()
-                            .w_fill()
-                            .p(12)
-                            .gap(8)
-                            .bg(t.surface)
-                            .border(1, status_border)
-                            .rounded_lg()
-                            .children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(8)
-                                    .flex_wrap()
-                                    .children(|ui| {
-                                        ui.row().gap(6).items_center().flex_wrap().children(|ui| {
-                                            ui.badge(bid.clone());
-                                            ui.text(block.command.clone()).mono().font_semibold();
-                                            let exit_label = block
-                                                .exit_code
-                                                .map(|c| t!("exit-code", code = c).to_string())
-                                                .unwrap_or_else(|| {
-                                                    block_status(block.status).to_string()
-                                                });
-                                            match block.status {
-                                                ShellBlockStatus::Succeeded => {
-                                                    ui.badge(exit_label).success();
-                                                }
-                                                ShellBlockStatus::Failed
-                                                | ShellBlockStatus::TimedOut => {
-                                                    ui.badge(exit_label).danger();
-                                                }
-                                                _ => {
-                                                    ui.badge(exit_label).warning();
-                                                }
-                                            }
-                                            ui.badge(t!("elapsed", ms = block.duration_ms));
-                                            if block.redacted_secrets > 0 {
-                                                ui.badge(t!(
-                                                    "redacted",
-                                                    count = block.redacted_secrets
-                                                ))
-                                                .icon(IconName::ShieldCheck)
-                                                .warning();
-                                            }
-                                            if block.truncated {
-                                                ui.badge(t!("truncated"));
-                                            }
-                                        });
-
-                                        ui.row().gap(6).items_center().children(|ui| {
-                                            if ui
-                                                .button(t!("block-prompt", id = &bid))
-                                                .icon(IconName::Send)
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                inject_prompt = Some((
-                                                    md.clone(),
-                                                    t!("block-label", id = &bid).to_string(),
-                                                ));
-                                            }
-                                            if ui
-                                                .button(t!("block-repair", id = &bid))
-                                                .icon(IconName::Wrench)
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                inject_repair = Some((
-                                                    md.clone(),
-                                                    t!("block-label", id = &bid).to_string(),
-                                                ));
-                                            }
-                                            if ui
-                                                .button(t!("block-copy", id = &bid))
-                                                .icon(IconName::Copy)
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                ui.copy_text(md.clone());
-                                            }
-                                        });
-                                    });
-
-                                if app.language == UiLanguage::English {
-                                    ui.text(&block.ai_summary).text_sm().muted();
-                                } else {
-                                    ui.text(t!(
-                                        "block-summary",
-                                        status = block_status(block.status).to_string(),
-                                        lines = block.stdout.lines().count()
-                                    ))
-                                    .text_sm()
-                                    .muted();
-                                }
-
-                                if !block.stdout.trim().is_empty() {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(8)
-                                        .bg(t.muted)
-                                        .border(1, t.border)
-                                        .rounded_md()
-                                        .children(|ui| {
-                                            ui.text(block.stdout.clone()).text_sm().mono();
-                                        });
-                                }
-                                if !block.stderr.trim().is_empty() {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(8)
-                                        .bg(tinted(t.surface, t.danger, 0.08))
-                                        .border(1, t.danger)
-                                        .rounded_md()
-                                        .children(|ui| {
-                                            ui.text(t!("block-stderr")).text_sm().font_semibold();
-                                            ui.text(block.stderr.clone()).text_sm().mono();
-                                        });
-                                }
-                            });
-                    });
-                }
-            });
-
-            if let Some((text, label)) = inject_prompt {
-                app.inject_context_to_prompt(&text, &label);
-            }
-            if let Some((text, label)) = inject_repair {
-                app.inject_context_to_repair(&text, &label);
+            if ui
+                .button(t!("clear-blocks"))
+                .icon(IconName::Trash)
+                .icon_only()
+                .ghost()
+                .small()
+                .tooltip(t!("clear-blocks"))
+                .disabled(app.shell_blocks.is_empty() || is_running)
+                .clicked()
+            {
+                app.shell_blocks.clear();
             }
         });
+        let (cwd, scope_label) = app.resolved_shell_cwd();
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            ui.icon(IconName::GitBranch)
+                .size(14)
+                .text_color(t.muted_foreground);
+            ui.text(&scope_label)
+                .text_sm()
+                .muted()
+                .truncate()
+                .w_fill()
+                .tooltip(&scope_label);
+        });
+        let path = cwd.display().to_string();
+        ui.text(&path)
+            .mono()
+            .text_sm()
+            .muted()
+            .w_fill()
+            .truncate()
+            .tooltip(&path);
+        ui.separator();
+
+        render_commands(app, ui);
+        render_approval(app, ui);
+        ui.row()
+            .w_fill()
+            .items_center()
+            .gap(4)
+            .flex_wrap()
+            .children(|ui| {
+                for command in ["git status", "git diff --stat"] {
+                    if ui
+                        .button(command)
+                        .small()
+                        .ghost()
+                        .disabled(is_running)
+                        .clicked()
+                    {
+                        app.run_shell_preset(command.to_owned());
+                    }
+                }
+                let check = app
+                    .selected_task()
+                    .map(|task| &task.check_command)
+                    .unwrap_or(&app.check_command_input);
+                if ui
+                    .button(t!("terminal-check"))
+                    .small()
+                    .ghost()
+                    .tooltip(check)
+                    .disabled(is_running || check.trim().is_empty())
+                    .clicked()
+                {
+                    app.run_shell_preset(check.clone());
+                }
+            });
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            let submit = ui
+                .text_input(&mut app.shell_command_input)
+                .mono()
+                .placeholder(t!("terminal-hint"))
+                .w_fill()
+                .submitted();
+            if is_running {
+                if ui
+                    .button(t!("stop-command"))
+                    .icon(IconName::Stop)
+                    .danger()
+                    .small()
+                    .clicked()
+                {
+                    app.cancel_shell_command();
+                }
+            } else if ui
+                .button(t!("run-command"))
+                .icon(IconName::Play)
+                .primary()
+                .small()
+                .disabled(app.shell_command_input.trim().is_empty())
+                .clicked()
+                || submit
+            {
+                app.submit_shell_command(false);
+            }
+        });
+    });
+}
+
+fn render_approval(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    if let Some((blocked_cmd, reason, risk)) = app.shell_pending_approval.clone() {
+        ui.column()
+            .w_fill()
+            .p(12)
+            .gap(8)
+            .bg(tinted(t.surface, t.warning, 0.12))
+            .border(1, t.warning)
+            .rounded_lg()
+            .children(|ui| {
+                ui.alert(t!(
+                    "policy-warning",
+                    risk = guard_text(&risk),
+                    reason = guard_text(&reason),
+                    command = &blocked_cmd
+                ))
+                .warning();
+                ui.row().gap(8).items_center().children(|ui| {
+                    if ui
+                        .button(t!("approve-run"))
+                        .icon(IconName::Shield)
+                        .danger()
+                        .small()
+                        .clicked()
+                    {
+                        app.approve_pending_shell_command();
+                    }
+                    if ui.button(t!("dismiss")).outline().small().clicked() {
+                        app.shell_pending_approval = None;
+                    }
+                });
+            });
+    }
+}
+
+fn render_commands(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    if app.shell_blocks.is_empty() && app.shell_running_id.is_none() {
+        ui.column()
+            .fill()
+            .p(18)
+            .gap(8)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.icon(IconName::Terminal)
+                    .size(26)
+                    .text_color(t.muted_foreground);
+                ui.text(t!("terminal-ready")).font_medium();
+                ui.text(t!("terminal-empty-help"))
+                    .text_sm()
+                    .muted()
+                    .w_fill()
+                    .text_align(cpui::Align::Center);
+            });
+        return;
+    }
+    let mut inject_prompt = None;
+    let mut inject_repair = None;
+    ui.scroll().fill().gap(10).stick_to_end().children(|ui| {
+        for block in &app.shell_blocks {
+            let id = &block.id;
+            ui.key(id.as_str(), |ui| {
+                ui.column().w_fill().gap(6).py(4).children(|ui| {
+                    ui.row().w_fill().items_center().gap(4).children(|ui| {
+                        ui.text(id).mono().text_sm().muted();
+                        let exit_label = block
+                            .exit_code
+                            .map(|c| t!("exit-code", code = c).to_string())
+                            .unwrap_or_else(|| block_status(block.status).to_string());
+                        let badge = ui.badge(exit_label);
+                        match block.status {
+                            ShellBlockStatus::Succeeded => {
+                                badge.success();
+                            }
+                            ShellBlockStatus::Failed | ShellBlockStatus::TimedOut => {
+                                badge.danger();
+                            }
+                            _ => {
+                                badge.warning();
+                            }
+                        }
+                        ui.spacer();
+                        if ui
+                            .button(t!("block-prompt", id = id))
+                            .icon(IconName::Send)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(t!("terminal-attach", id = id))
+                            .clicked()
+                        {
+                            inject_prompt = Some((
+                                block.to_ai_context_markdown(),
+                                t!("block-label", id = id).to_string(),
+                            ));
+                        }
+                        if ui
+                            .button(t!("block-repair", id = id))
+                            .icon(IconName::Wrench)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(t!("terminal-attach-repair", id = id))
+                            .disabled(app.selected_task().is_none())
+                            .clicked()
+                        {
+                            inject_repair = Some((
+                                block.to_ai_context_markdown(),
+                                t!("block-label", id = id).to_string(),
+                            ));
+                        }
+                        if ui
+                            .button(t!("block-copy", id = id))
+                            .icon(IconName::Copy)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(t!("block-copy", id = id))
+                            .clicked()
+                        {
+                            ui.copy_text(block.to_ai_context_markdown());
+                        }
+                    });
+                    ui.text(&block.cwd)
+                        .w_fill()
+                        .text_sm()
+                        .muted()
+                        .truncate()
+                        .tooltip(&block.cwd);
+                    ui.text(format!("$ {}", block.command))
+                        .mono()
+                        .w_fill()
+                        .font_semibold()
+                        .selectable();
+                    if !block.stdout.trim().is_empty() {
+                        super::workspace::render_output(ui, &block.stdout);
+                    }
+                    if !block.stderr.trim().is_empty() {
+                        ui.text(t!("block-stderr"))
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(t.danger);
+                        super::workspace::render_output(ui, &block.stderr);
+                    }
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .gap(6)
+                        .flex_wrap()
+                        .children(|ui| {
+                            ui.text(t!("elapsed", ms = block.duration_ms))
+                                .text_sm()
+                                .muted();
+                            if block.redacted_secrets > 0 {
+                                ui.badge(t!("redacted", count = block.redacted_secrets))
+                                    .icon(IconName::ShieldCheck)
+                                    .warning();
+                            }
+                            if block.truncated {
+                                ui.badge(t!("truncated"));
+                            }
+                        });
+                    if app.language == UiLanguage::English {
+                        ui.text(&block.ai_summary).text_sm().w_fill().muted();
+                    } else {
+                        ui.text(t!(
+                            "block-summary",
+                            status = block_status(block.status).to_string(),
+                            lines = block.stdout.lines().count()
+                        ))
+                        .text_sm()
+                        .w_fill()
+                        .muted();
+                    }
+                });
+                ui.separator();
+            });
+        }
+        if let Some(run_id) = &app.shell_running_id {
+            ui.key(run_id.as_str(), |ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.spinner().size(14);
+                    ui.text(format!("$ {}", app.shell_running_command))
+                        .mono()
+                        .w_fill();
+                });
+                if !app.shell_running_output.is_empty() {
+                    ui.text(app.shell_running_output.join("\n"))
+                        .mono()
+                        .text_sm()
+                        .w_fill()
+                        .selectable();
+                }
+            });
+        }
+    });
+    if let Some((text, label)) = inject_prompt {
+        app.inject_context_to_prompt(&text, &label);
+    }
+    if let Some((text, label)) = inject_repair {
+        app.inject_context_to_repair(&text, &label);
+    }
 }
 
 fn block_status(status: ShellBlockStatus) -> cpui::i18n::Message<'static> {

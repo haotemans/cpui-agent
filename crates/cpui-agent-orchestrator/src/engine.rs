@@ -88,6 +88,7 @@ struct Inner {
     event_tx: Mutex<Sender<OrchestratorEvent>>,
     wake: Mutex<Option<WakeFn>>,
     meta: Mutex<WorkspaceMeta>,
+    save_lock: Mutex<()>,
     scheduler: Arc<(Mutex<SchedulerState>, Condvar)>,
     dep_notify: Arc<(Mutex<u64>, Condvar)>,
 }
@@ -150,6 +151,7 @@ impl Orchestrator {
                 event_tx: Mutex::new(event_tx),
                 wake: Mutex::new(None),
                 meta: Mutex::new(meta),
+                save_lock: Mutex::new(()),
                 scheduler: Arc::new((
                     Mutex::new(SchedulerState { running: 0, limit }),
                     Condvar::new(),
@@ -1494,6 +1496,13 @@ impl Orchestrator {
         let Some(store) = &self.inner.config.store else {
             return;
         };
+        // Take the snapshot and publish it in order. A slower older snapshot
+        // must not replace a later one after two sessions finish together.
+        let _save = self
+            .inner
+            .save_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
         let tasks = self
             .list_tasks()

@@ -5,7 +5,7 @@ param(
     [string]$Branch = "main",
     [string]$RunId = "",
     [string]$Release = "",
-    [string]$ArtifactName = "cpui-agent-windows-x64",
+    [string]$ArtifactName = "",
     [string]$OutDir = "dist/windows"
 )
 
@@ -72,12 +72,23 @@ if (-not [string]::IsNullOrWhiteSpace($RunId)) {
     }
 }
 
-if (Test-Path $OutDir) {
-    Remove-Item -Recurse -Force $OutDir
+if (Test-Path -LiteralPath $OutDir) {
+    if (!(Test-Path -LiteralPath $OutDir -PathType Container) -or
+        (Get-ChildItem -LiteralPath $OutDir -Force | Select-Object -First 1)) {
+        throw "Choose a fresh -OutDir to preserve the existing files in '$OutDir'."
+    }
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 if ($mode -eq "run") {
+    if (!$ArtifactName) {
+        # Resolve the name within the selected run, including builds before the rename.
+        $names = @(gh api "repos/$Repo/actions/runs/$RunId/artifacts" --jq '.artifacts[].name')
+        if ($LASTEXITCODE -ne 0) { throw "Could not list artifacts for run #$RunId." }
+        $ArtifactName = "yi-windows-x64", "cpui-agent-windows-x64" |
+            Where-Object { $_ -in $names } | Select-Object -First 1
+        if (!$ArtifactName) { throw "No Windows artifact in run #$RunId." }
+    }
     Write-Host "Downloading artifact '$ArtifactName' from run #$RunId into '$OutDir'..."
     gh run download $RunId -R $Repo -n $ArtifactName -D $OutDir
     if ($LASTEXITCODE -ne 0) {
@@ -92,27 +103,30 @@ if ($mode -eq "run") {
 }
 
 $sumsPath = Join-Path $OutDir "SHA256SUMS.txt"
-if (Test-Path $sumsPath) {
-    Write-Host "Verifying SHA-256 checksums..."
-    foreach ($line in Get-Content $sumsPath) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $parts = $line -split "\s+", 2
-        if ($parts.Count -ne 2) { continue }
-        $expected = $parts[0].Trim().ToUpperInvariant()
-        $fileName = $parts[1].Trim()
-        $filePath = Join-Path $OutDir $fileName
-        if (-not (Test-Path $filePath)) {
-            throw "Expected file missing: $filePath"
-        }
-        $actual = (Get-FileHash -Algorithm SHA256 -Path $filePath).Hash.ToUpperInvariant()
-        if ($actual -ne $expected) {
-            throw "SHA-256 mismatch for ${fileName}: expected $expected, got $actual"
-        }
-        Write-Host "  OK  $fileName"
+if (!(Test-Path -LiteralPath $sumsPath -PathType Leaf)) { throw "Missing SHA256SUMS.txt" }
+$verifiedExe = $null
+Write-Host "Verifying SHA-256 checksums..."
+foreach ($line in Get-Content $sumsPath) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $parts = $line -split "\s+", 2
+    if ($parts.Count -ne 2) { continue }
+    $expected = $parts[0].Trim().ToUpperInvariant()
+    $fileName = $parts[1].Trim()
+    if ($fileName -match '[/\\:]') { throw "Unexpected checksum path: $fileName" }
+    $filePath = Join-Path $OutDir $fileName
+    if (-not (Test-Path $filePath)) {
+        throw "Expected file missing: $filePath"
     }
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $filePath).Hash.ToUpperInvariant()
+    if ($actual -ne $expected) {
+        throw "SHA-256 mismatch for ${fileName}: expected $expected, got $actual"
+    }
+    if ($fileName -in "yi.exe", "cpui-agent.exe") { $verifiedExe = $fileName }
+    Write-Host "  OK  $fileName"
 }
 
-$exePath = Resolve-Path (Join-Path $OutDir "cpui-agent.exe")
+if (!$verifiedExe) { throw "Missing executable checksum" }
+$exePath = Resolve-Path -LiteralPath (Join-Path $OutDir $verifiedExe)
 Write-Host ""
 Write-Host "Ready: $exePath"
 Write-Host "Run demo with: `"$exePath`" --demo"

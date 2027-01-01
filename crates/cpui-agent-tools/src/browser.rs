@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+const USER_AGENT: &str = concat!("Yi-AIBrowser/", env!("CARGO_PKG_VERSION"));
 const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RAW_DISPLAY_BYTES: usize = 64 * 1024;
 
@@ -269,7 +270,7 @@ pub fn fetch_page(
     let mut response = match method {
         HttpMethod::Get => agent
             .get(&url_str)
-            .header("User-Agent", "CPUI-Agent-AIBrowser/0.1")
+            .header("User-Agent", USER_AGENT)
             .header(
                 "Accept",
                 "text/html,application/json,text/plain;q=0.9,*/*;q=0.5",
@@ -280,7 +281,7 @@ pub fn fetch_page(
             let ct = req_content_type.unwrap_or("application/x-www-form-urlencoded");
             agent
                 .post(&url_str)
-                .header("User-Agent", "CPUI-Agent-AIBrowser/0.1")
+                .header("User-Agent", USER_AGENT)
                 .header("Content-Type", ct)
                 .header(
                     "Accept",

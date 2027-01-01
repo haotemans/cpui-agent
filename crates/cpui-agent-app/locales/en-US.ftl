@@ -1,35 +1,29 @@
 ## Navigation
 
+app-title = Yi
 switch-language = 简体中文
+nav-main = Main navigation
 nav-board = Fleet Board
-nav-session = Session Detail
 nav-agents = Agents
-nav-shell = AI Shell
 nav-browser = AI Browser
 theme-system = System
 theme-light = Light
 theme-dark = Dark
 count-running = { $count } running
 count-queued = { $count } queued
-count-approval = { $count } awaiting review
 count-review = { $count } review
 count-merged = { $count } merged
 
 ## Projects and sessions
 
-project = PROJECT
 repo-path = /path/to/git/repo
 open-repo = Open Repo
 init-demo = Init Demo Repo
-sessions = SESSIONS
-filter-sessions = Filter sessions...
 all = All
 active = Active
 review = Review
 done = Done
-no-sessions = No sessions yet. Start a task or launch the demo fleet.
 no-matching-sessions = No sessions match the current filter.
-pending-branch = pending branch
 after-task = after { $id }
 repo-required = Enter a local Git repository path first.
 repo-invalid = Not a Git repository: { $path }
@@ -61,12 +55,10 @@ paused-count = Paused { $count } running task(s)
 resumed-count = Resumed { $count } paused task(s)
 dependency-none = No dependency
 dependency-label = After { $id } ({ $title })
-task-title = Task title
 check-command = Check command
 worker = Worker
 reviewer = Reviewer
 depends = Depends
-start-task = Start Task
 worker-short = W: { $adapter }
 reviewer-short = R: { $adapter }
 card-attempt = Attempt { $attempt }/{ $max }
@@ -83,8 +75,8 @@ demo-report-prompt = After { $id } merges, verify discount cap and split_total g
 fleet-launched = Launched demo fleet: { $first }, { $second }, { $third } (waiting on { $first })
 adapter-mvp = Scripted MVP (Fail -> Repair)
 adapter-fast = Scripted Fast (Direct Pass)
-adapter-advisor = CPUI Native Agent (Lead Advisor)
-adapter-deputy = CPUI Native Agent (Deputy)
+adapter-advisor = Yi Native Agent (Lead Advisor)
+adapter-deputy = Yi Native Agent (Deputy)
 
 ## Task status
 
@@ -105,34 +97,16 @@ status-interrupted = Interrupted
 
 ## Session and approval
 
-no-session-selected = No task session selected
-select-session-help = Select a session from the sidebar, open the Fleet Board to launch parallel agents, or run the scripted Worker/Reviewer MVP.
-timeline = Timeline
-diff-review = Diff Review
 checks = Checks
-workspace = Workspace
-initializing = initializing
-session-heading = { $id }  •  branch: { $branch }  •  attempt { $attempt }/{ $max }
 session-dependency = after: { $id }
 pause = Pause
 cancel-task = Cancel Task
 resume = Resume
 resume-recovered = Resume Recovered
 reject-discard = Reject & Discard
-worktree = Worktree
 approval = Approval
-roster-worker = Worker: { $adapter }
-roster-reviewer = Reviewer: { $adapter }
-roster-depends = Depends on: { $id }
-none = None
-roster-diff = Diff: { $files } file(s)  +{ $added } / -{ $removed }
-human-approval = Human Approval & Steering
-repair-or-discard = Task Failed — Repair or Discard
-reviewer-approved = Reviewer approved changes with passing verification checks.
 passed-badge = Checks PASSED (attempt { $attempt }, { $ms } ms)
 failed-badge = Checks FAILED (attempt { $attempt })
-no-checks = No check evidence
-repair-hint = Targeted repair instructions for worker...
 request-repair = Request Repair
 approve-merge = Approve & Merge
 tools = Tools
@@ -147,7 +121,6 @@ fail = FAIL
 diff-empty = No diff recorded yet
 diff-help = Once the worker edits files inside the isolated worktree, the unified diff appears here.
 all-files = All Files
-diff-totals = Total +{ $added } / -{ $removed }
 checks-empty = No check runs recorded yet
 checks-help = Verification commands run inside the task worktree after each worker attempt.
 check-attempt = Attempt #{ $attempt }
@@ -174,7 +147,7 @@ agents-title = BYO-Agent Hub
 agents-detected = { $count } detected
 agents-enabled = { $count } enabled
 scan-installed = Scan Installed
-native-title = CPUI Native Agent & Adaptive Prompt Engine
+native-title = Yi Native Agent & Adaptive Prompt Engine
 preview-prompt = Preview Adaptive Prompt
 native-help = Reality-driven 4-part briefs (Objective, optional Process, Observed Reality, Handling Issues) — zero rigid roleplay. Calibrate lighter constraints for frontier models like Astra.
 stance = Stance
@@ -247,20 +220,14 @@ policy-safe = Safe Read-Only
 policy-workspace = Workspace Scoped
 policy-unrestricted = Unrestricted
 clear-blocks = Clear Blocks
-cwd = Working directory: { $path }
 cwd-worktree = worktree { $id } ({ $branch })
 cwd-project = project { $name } ({ $branch })
 cwd-data = data dir
-command-hint = Enter command for AI Shell (structured output + secret redaction)...
 stop-command = Stop Command
 run-command = Run Command
-quick = Quick:
-run-check = Run Check Command
 policy-warning = Policy guard ({ $risk } risk): { $reason } — `{ $command }`
 approve-run = Approve & Run
 dismiss = Dismiss
-terminal-empty = AI-native structured shell
-terminal-help = Run commands scoped to your isolated worktree or project root. Output is structured into blocks, secrets are redacted automatically, destructive commands pause for approval, and every block can be attached straight to an AI task prompt or repair instruction.
 redacted = { $count } redacted
 truncated = truncated
 block-prompt = Prompt { $id }
@@ -404,3 +371,82 @@ browser-local-required = `{ $url }` is not localhost under Localhost Only mode
 browser-unsupported = unsupported scheme `{ $scheme }`; only http and https are allowed
 browser-http = HTTP error: { $error }
 browser-io = I/O error: { $error }
+
+## Conversation workspace
+
+new-thread = New chat
+thread-home = Chat
+toggle-sidebar = Toggle projects and chats
+toggle-inspector = Toggle changes and terminal
+add-project = Add project
+choose-folder = Choose folder
+pick-git-repo = Select a Git repository
+projects = Projects
+no-threads = No chats yet
+filter-chats = Filter by status
+search-chats = Search chats
+new-project-chat = Start a chat in { $name }
+start-with-repo = Open a Git repository to get started.
+intro-title = What would you like to build?
+intro-subtitle = Describe a change and review the result in its own Git worktree.
+intro-no-project = Choose a Git project or try a demo below.
+chat-draft = Describe a task, including any constraints…
+chat-user = You
+chat-settings = Task settings
+chat-title = Title (optional)
+chat-title-hint = Defaults to the first line of your message
+chat-context = Isolated worktree
+chat-send = Start Task
+chat-details = Show timeline
+chat-messages = Back to chat
+chat-repair-placeholder = Describe what the worker should change…
+chat-draft-followup = Draft feedback while the agents work…
+chat-repair-later = Send after review
+chat-idle = Waiting for the agent…
+chat-attempt = Round { $attempt }
+chat-assignee = Worker agent
+pane-diff = Diff
+pane-shell = Terminal
+pane-info = Details
+pane-empty = Changes will appear here
+pane-empty-help = Select a chat or start a task to inspect its files.
+pane-select = Select a chat to view details.
+pane-checks-empty = Check results will appear here.
+pane-files = Changed files
+terminal-hint = Enter a command…
+terminal-ready = No commands yet
+terminal-empty-help = Run a command below. Output can be added to the conversation.
+terminal-check = Run checks
+terminal-attach = Add { $id } to draft
+terminal-attach-repair = Use { $id } in feedback
+open-settings = Configure agents
+prompt-empty = Write a task description first.
+
+## Built-in demo conversation
+
+demo-inspecting = Inspecting pricing.py and test_pricing.py for “{ $title }”.
+demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total. Ready to check.
+demo-repairing = Updating split_total to reject non-positive values of parts.
+demo-repaired = Updated split_total to raise ValueError when parts <= 0. Running checks again.
+demo-reviewing = Reviewing the changes in { $files } file(s) and the check results.
+demo-check-failed = { $error }. When parts <= 0, split_total should raise ValueError("parts must be positive").
+demo-scoped = Inspecting { $file } for “{ $title }”.
+demo-scoped-done = Implemented { $file } and added tests in { $tests }.
+demo-repair-file = Applying your feedback in { $file }.
+demo-repair-test = Added { $method } to { $file } in response to your feedback.
+demo-notes = The demo adapter is recording this task in .cpui-agent-task-notes.md. Source files stay unchanged.
+chat-retry = Starting round { $attempt } with the reviewer's feedback
+chat-demo-agent = Scripted demo
+chat-fast-agent = Fast demo
+chat-open-repo = Choose project
+chat-keyboard = Ctrl+Enter to send
+diff-source = Show raw diff
+diff-rendered = Show code view
+diff-copy = Copy patch
+check-copy = Copy check output for round { $attempt }
+chat-check-result = { $count } tests passed
+diff-file-all = All
+
+## Patch selection
+
+patch-unavailable = No patch could be matched for this file. Choose All to inspect the complete diff.

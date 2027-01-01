@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp};
+use cpui_agent_app::{AppLaunchConfig, CpuiAgentApp, brand};
 use cpui_agent_orchestrator::TaskStatus;
 use cpui_agent_persistence::{JsonFileStore, UiLanguage};
 use cpui_test::{Harness, Role, Setup};
@@ -15,15 +15,39 @@ fn open(data_dir: &Path) -> Harness<CpuiAgentApp> {
     Harness::with(Setup::new().size(1280, 820), app)
 }
 
+fn assert_no_repeated_brand(ui: &Harness<CpuiAgentApp>) {
+    assert!(ui.all(Role::Image).is_empty());
+    assert!(
+        ui.all(Role::Label)
+            .iter()
+            .all(|item| !matches!(item.name(), Some("易" | "Yi")))
+    );
+}
+
+fn assert_status(ui: &Harness<CpuiAgentApp>, expected: &str) {
+    assert_no_repeated_brand(ui);
+    assert!(
+        ui.all(Role::Label)
+            .iter()
+            .any(|el| el.name() == Some(expected))
+    );
+}
+
 #[test]
 fn chinese_default_switching_and_restart_preserve_user_content() {
     let tmp = tempfile::tempdir().unwrap();
     let store = JsonFileStore::new(tmp.path().join("workspace.json"));
     let mut ui = open(tmp.path());
     assert_eq!(ui.app.language, UiLanguage::SimplifiedChinese);
+    assert_eq!(brand::title(), "易");
+    assert_no_repeated_brand(&ui);
     assert!(ui.find(Role::Button, "打开仓库").is_some());
     assert!(ui.find(Role::Button, "运行演示").is_some());
-    assert!(ui.app.task_title_input.contains("折扣上限"));
+    assert!(ui.find(Role::Button, "新会话").is_some());
+    assert!(ui.find(Role::Button, "发送任务").is_some());
+    assert!(ui.find(Role::Tab, "差异").is_some());
+    assert!(ui.app.task_title_input.is_empty());
+    assert!(ui.app.task_prompt_input.is_empty());
 
     ui.click(Role::Button, "打开仓库");
     assert_eq!(
@@ -31,17 +55,28 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         "请先输入本地 Git 仓库路径。"
     );
 
+    ui.hover(Role::RadioButton, "智能体");
+    ui.advance(Duration::from_millis(300));
+    assert_eq!(ui.all(Role::Tooltip).len(), 1);
+    assert!(
+        ui.all(Role::Label)
+            .iter()
+            .any(|el| el.name() == Some("智能体"))
+    );
     ui.click(Role::RadioButton, "智能体");
     assert!(ui.find(Role::Button, "扫描已安装的智能体").is_some());
     ui.click(Role::RadioButton, "AI 浏览器");
     assert!(ui.find(Role::Tab, "阅读模式").is_some());
-    ui.click(Role::RadioButton, "AI 终端");
+    ui.click(Role::RadioButton, "会话");
+    ui.click(Role::Tab, "终端");
     ui.app.shell_command_input = "git push --force --dry-run origin main".into();
     ui.frame();
     ui.click(Role::Button, "运行命令");
     assert!(ui.find(Role::Button, "批准并运行").is_some());
     assert!(ui.app.shell_pending_approval.is_some());
     ui.click(Role::Button, "English");
+    assert_eq!(brand::title(), "Yi");
+    assert_no_repeated_brand(&ui);
     assert!(ui.find(Role::Button, "Approve & Run").is_some());
     assert_eq!(
         ui.app.inline_error.as_ref().unwrap().to_string(),
@@ -54,11 +89,13 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert!(ui.app.shell_blocks.is_empty());
     ui.click(Role::Button, "Dismiss");
     assert!(ui.app.shell_pending_approval.is_none());
-    assert!(ui.app.task_title_input.starts_with("Add discount"));
+    assert!(ui.app.task_title_input.is_empty());
+    assert!(ui.app.task_prompt_input.is_empty());
     assert_eq!(store.load().unwrap().settings.language, UiLanguage::English);
     drop(ui);
 
     let mut ui = open(tmp.path());
+    assert_eq!(brand::title(), "Yi");
     assert!(ui.find(Role::Button, "Open Repo").is_some());
     assert!(ui.find(Role::RadioButton, "Fleet Board").is_some());
     ui.app.task_title_input = "用户草稿 project α".into();
@@ -67,7 +104,9 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.app.repair_instruction_input = "请保留这个字段".into();
     ui.resize(860, 580);
     ui.click(Role::Button, "简体中文");
+    assert_eq!(brand::title(), "易");
     assert!(ui.find(Role::RadioButton, "任务看板").is_some());
+    assert_no_repeated_brand(&ui);
     assert_eq!(ui.app.task_title_input, "用户草稿 project α");
     assert_eq!(ui.app.task_prompt_input, "Keep {prompt} unchanged");
     assert_eq!(ui.app.check_command_input, "echo ok");
@@ -99,6 +138,26 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
             .iter()
             .any(|el| el.name() == Some("审查通过"))
     );
+    let transcript = ui.all(Role::Label);
+    assert!(
+        transcript
+            .iter()
+            .any(|el| el.name().is_some_and(|s| s.contains("已修复 split_total")))
+    );
+    assert!(
+        transcript
+            .iter()
+            .any(|el| el.name().is_some_and(|s| s.contains("4 项测试通过")))
+    );
+    assert!(!transcript.iter().any(|el| {
+        el.name()
+            .is_some_and(|s| s.contains("applying targeted repair from feedback"))
+    }));
+    assert!(task.timeline.iter().any(|entry| {
+        entry
+            .detail
+            .contains("applying targeted repair from feedback")
+    }));
     ui.click(Role::Tab, "检查");
     assert!(
         ui.all(Role::Label)
@@ -112,4 +171,22 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         ui.app.selected_task().unwrap().status,
         TaskStatus::AwaitingApproval
     );
+
+    // Exercise only the UI snapshot. Leave the real task awaiting human approval.
+    ui.app.tasks[0].status = TaskStatus::WorkerRunning { attempt: 2 };
+    ui.frame();
+    assert_status(&ui, "Worker Running");
+    ui.click(Role::RadioButton, "Fleet Board");
+    assert_no_repeated_brand(&ui);
+    ui.click(Role::RadioButton, "Chat");
+    ui.app.tasks[0].status = TaskStatus::ReviewerRunning { attempt: 2 };
+    ui.frame();
+    assert_status(&ui, "Reviewer Running");
+    ui.click(Role::Button, "简体中文");
+    assert_status(&ui, "正在审查");
+    ui.app.tasks[0].status = TaskStatus::AwaitingApproval;
+    ui.frame();
+    assert_no_repeated_brand(&ui);
+    ui.click(Role::Button, "新会话");
+    assert_no_repeated_brand(&ui);
 }

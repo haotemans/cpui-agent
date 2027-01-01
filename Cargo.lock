@@ -645,6 +645,7 @@ dependencies = [
  "cpui-agent-tools",
  "cpui-agent-workspace",
  "cpui-test",
+ "find-msvc-tools",
  "tempfile",
 ]
 

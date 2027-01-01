@@ -1,8 +1,10 @@
 # AGENTS.md
 
-Engineering guidelines and repository invariants for coding agents working on **CPUI Agent**.
+Engineering guidelines and repository invariants for coding agents working on **易 (Yi)**.
 
 ## 1. Purpose & Non-Negotiable Principles
+
+- **Desktop identity.** Use `易` in Simplified Chinese and `Yi` in English. Use `crates/cpui-agent-app/assets/yi.svg` as the source for the black and white fish. Reuse one fish rotated by 180 degrees about the shared center, swap the body and leaf colors, and preserve the contrasting rim on light and dark backgrounds. Show the icon and localized app name once in the native title bar. Keep the toolbar and welcome area free of duplicate branding. Show the four main navigation destinations as icons with localized hover tooltips and accessible names. Use the existing localized session badges for worker and reviewer status. The 256 px `icon.png` must match the largest entry in `icon.ico`. Preserve existing `cpui-agent` data paths, task branch names and crate identifiers for compatibility.
 
 - **Cloud builds only.** Never compile on the local machine. Build and test in the cloud, then download the matching executable for local debugging (see §5).
 - **CPUI-first:** Build all desktop UI (workspace shell, session views, task timeline, diff review, approval UI) with **`cpui` (`0.4.3`)**, the Rust CPU-rendered immediate-mode UI framework. Never substitute Electron, WebView, Tauri, GPUI, iced, or egui.
@@ -19,7 +21,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 | `cpui-agent-persistence` | `crates/cpui-agent-persistence` | Atomic local JSON store (`JsonFileStore` -> `workspace.json`), backward-compatible `PersistedWorkspace` schema (`SCHEMA_VERSION`, `#[serde(default)]` for new fields including `agent_profiles` and `native_agent`), settings (`language`, `max_concurrency`), and interruption recovery (`mark_inflight_tasks_interrupted`). |
 | `cpui-agent-tools` | `crates/cpui-agent-tools` | GUI-free pure-Rust **AI Shell** (`ShellBlock`, policy guardrails, secret redaction, truncation, cancel/timeout) and **AI Browser** (`ureq` + `native-tls`, HTML-to-Reader parser, `@eN` semantic element refs, form submission, JSON pretty-print, token-budgeted AI snapshots). |
 | `cpui-agent-orchestrator` | `crates/cpui-agent-orchestrator` | Multi-session background `Orchestrator` with concurrency slot scheduler (`SlotGuard`), live `RwLock<AdapterRegistry>` hot-sync, DAG `depends_on` waiting (`WaitingForDependency`), fleet `pause_all` / `resume_all`, human `request_repair` steering, `resume_interrupted_task`, real check execution, and persistence sync. |
-| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`), views (`board`, `sidebar`, `workspace`, `agents`, `shell`, `browser`), and headless `cpui-test` UI integration tests. |
+| `cpui-agent-app` | `crates/cpui-agent-app` | CPUI `0.4.3` desktop shell (`CpuiAgentApp`), CLI flags (`--data-dir`, `--demo`), views (`sidebar`, `chat`, `workspace`, `patch`, `board`, `agents`, `shell`, `browser`), and headless `cpui-test` UI integration tests. |
 
 **Strict layering rule:** `cpui-agent-runtime`, `cpui-agent-workspace`, `cpui-agent-persistence`, `cpui-agent-tools`, and `cpui-agent-orchestrator` MUST NOT depend on `cpui`, `cpui-test`, or any GUI/display crate. `cpui-agent-app` consumes orchestrator and workbench state via `mpsc` channels (`OrchestratorEvent` / `WorkbenchEvent`) and `Waker::wake()`.
 
@@ -40,6 +42,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 ## 4. Workspace, Runtime & Persistence Invariants
 
 - **Lock ordering & scheduler safety:** Never hold `Orchestrator`'s `tasks` mutex while waiting on `Condvar`s (`scheduler` / `dep_notify`) or calling `workspace` / `adapter` methods. Always release concurrency slots via RAII (`SlotGuard`) so errors and cancellations never leak slots.
+- **Concurrent Git operations.** Serialize worktree registration, pruning, removal and base-branch merges per shared Git directory. Release the lock before agent turns and checks. Independent repositories must be able to prepare tasks concurrently.
 - **Git identity & branch names:** Pass `-c user.name=CPUI Agent -c user.email=cpui-agent@local` on internal commit/merge commands so operations work in environments without global Git config. Never hardcode `main` when inspecting or merging user repositories; always read and use `RepoInfo::current_branch` / `WorktreeHandle::base_branch`.
 - **Safe diff inspection:** Only run `git add -N .` inside isolated task worktrees (never in the base repository) so newly created files appear in `git diff` without mutating the user's index. Keep worktrees outside the base repo directory.
 - **Windows desktop & subprocess hygiene:**
@@ -48,16 +51,16 @@ Engineering guidelines and repository invariants for coding agents working on **
   - Use `cpui_agent_workspace::PYTHON_BIN` / `default_demo_check_command()` (`python` on Windows, `python3` on Unix) instead of hardcoding `python3`.
   - Keep `JsonFileStore::default_data_dir()` using `%LOCALAPPDATA%\cpui-agent` (with `%APPDATA%` / `%USERPROFILE%` fallbacks) on Windows and XDG/`$HOME/.local/share/cpui-agent` on Unix.
 - **Responsive lifecycle control:** Adapters must call `ExecutionControl::checkpoint` / `sleep_with_control` (or terminate child processes on cancel in `ProcessJsonlAdapter`) so pause, resume, and cancel work promptly. On cancellation, discard the task worktree and leave the base branch untouched.
-- **Atomic persistence & recovery:** Write `workspace.json` to a temporary file and atomically rename it into place. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
+- **Atomic persistence & recovery:** Serialize snapshot creation and publication within an orchestrator. Write each save to its own temporary file beside `workspace.json` and atomically replace the destination. Keep new schema fields annotated with `#[serde(default)]` for `SCHEMA_VERSION` compatibility, and keep `mark_inflight_tasks_interrupted` covering `waiting_for_dependency` so active/paused/waiting tasks from a previous run reload safely as `interrupted`.
 
 ## 5. Cloud Builds & Local Debugging
 
 ### Local workflow
 
 1. Edit and review locally. Do not run `cargo build`, `cargo run`, `cargo check`, `cargo test`, `cargo clippy`, cross-compilation scripts, or IDE tasks that compile code locally.
-2. Push the feature branch and check the cloud jobs for the intended commit. Use **Build Windows EXE** (`.github/workflows/build-windows.yml`) for the `cpui-agent-windows-x64` artifact. An authorized Linux cloud runner can also use `tools/build-windows-cross.sh`.
+2. Push the feature branch and check the cloud jobs for the intended commit. Use **Build Windows EXE** (`.github/workflows/build-windows.yml`) for the `yi-windows-x64` artifact. An authorized Linux cloud runner can also use `tools/build-windows-cross.sh`.
 3. Download the matching build into a fresh directory under `dist/`. For Actions, pin the run with `tools/download-windows-exe.ps1 -RunId <id>` or `tools/download-windows-exe.sh --run-id <id>`. Verify the executable against `SHA256SUMS.txt` before running it. See the [PowerShell quick start](README.md#quick-start).
-4. Launch the downloaded `cpui-agent.exe` directly and attach a debugger if needed. For a smoke test, use `--demo --data-dir <absolute-path>` with a fresh directory so Git resolves the demo worktrees correctly. After source changes, repeat the cloud build and download.
+4. Launch the downloaded `yi.exe` directly and attach a debugger if needed. For a smoke test, use `--demo --data-dir <absolute-path>` with a fresh directory so Git resolves the demo worktrees correctly. After source changes, repeat the cloud build and download.
 
 If the cloud build fails or the matching artifact is unavailable, report the blocker. Never substitute an older release or fall back to local compilation.
 

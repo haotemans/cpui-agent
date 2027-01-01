@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +9,7 @@ use std::time::Duration;
 use cpui::i18n::Message;
 use cpui::{App, Appearance, Color, IconName, Ui, t};
 use cpui_agent_orchestrator::{
-    FleetSummary, NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy,
-    TaskRecord,
+    NewTaskRequest, Orchestrator, OrchestratorConfig, OrchestratorEvent, RetryPolicy, TaskRecord,
 };
 use cpui_agent_persistence::{
     JsonFileStore, PersistedAgentProfile, PersistedNativeAgentConfig, PersistedProject, UiLanguage,
@@ -27,19 +26,18 @@ use cpui_agent_tools::{
     execute_shell_command, fetch_page, submit_form_url,
 };
 use cpui_agent_workspace::{
-    DemoRepoFixture, GitWorkspaceManager, WorkspaceError, WorkspaceService,
+    DemoRepoFixture, GitWorkspaceManager, RepoInfo, WorkspaceError, WorkspaceService,
     default_demo_check_command,
 };
 
 use crate::i18n::{self, choices};
-use crate::views;
+use crate::{brand, views};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
     FleetBoard,
     SessionDetail,
     Agents,
-    AiShell,
     AiBrowser,
 }
 
@@ -63,17 +61,17 @@ pub enum TimelineFilter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
-    Timeline,
+    Terminal,
     DiffReview,
     Checks,
     Workspace,
 }
 
 pub const DETAIL_TABS: [(DetailTab, &str); 4] = [
-    (DetailTab::Timeline, "timeline"),
-    (DetailTab::DiffReview, "diff-review"),
+    (DetailTab::DiffReview, "pane-diff"),
+    (DetailTab::Terminal, "pane-shell"),
     (DetailTab::Checks, "checks"),
-    (DetailTab::Workspace, "workspace"),
+    (DetailTab::Workspace, "pane-info"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +182,10 @@ pub enum WorkbenchEvent {
     ShellFinished {
         block: Box<ShellBlock>,
     },
+    ProjectInspected {
+        requested_path: String,
+        result: Result<RepoInfo, WorkspaceError>,
+    },
     BrowserLoaded {
         result: Result<Box<BrowserPage>, BrowserError>,
         push_history: bool,
@@ -191,6 +193,14 @@ pub enum WorkbenchEvent {
 }
 
 type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct ProjectDraft {
+    title: String,
+    prompt: String,
+    check_command: String,
+    dependency: Option<String>,
+}
 
 pub struct CpuiAgentApp {
     pub data_dir: PathBuf,
@@ -273,6 +283,18 @@ pub struct CpuiAgentApp {
 
     pub active_tab: DetailTab,
     pub sidebar_width: f32,
+    pub inspector_width: f32,
+    pub sidebar_open: bool,
+    pub inspector_open: bool,
+    pub show_project_form: bool,
+    pub opening_project: bool,
+    pub raw_diff: bool,
+    pub show_session_filter: bool,
+    pub show_task_options: bool,
+    pub show_timeline: bool,
+    pub collapsed_projects: HashSet<String>,
+    project_drafts: HashMap<String, ProjectDraft>,
+    repair_drafts: HashMap<String, String>,
     pub language: UiLanguage,
     pub appearance: Appearance,
     pub step_delay_ms: u64,
@@ -295,7 +317,7 @@ impl CpuiAgentApp {
             "dark" => Appearance::Dark,
             _ => Appearance::System,
         };
-        let sidebar_width = loaded.settings.sidebar_width.clamp(260.0, 420.0);
+        let sidebar_width = loaded.settings.sidebar_width.clamp(210.0, 360.0);
         let max_concurrency = loaded.settings.max_concurrency.clamp(1, 8);
         let step_delay_ms = config.step_delay.as_millis() as u64;
 
@@ -342,7 +364,13 @@ impl CpuiAgentApp {
         );
 
         let tasks = orchestrator.list_tasks();
-        let selected_task_id = tasks.last().map(|t| t.id.clone());
+        let selected_task_id = tasks
+            .iter()
+            .rev()
+            .find(|task| {
+                selected_project_id.is_none() || task.repo_path == Path::new(&repo_path_input)
+            })
+            .map(|task| task.id.clone());
 
         let mut app = Self {
             data_dir: config.data_dir,
@@ -357,7 +385,7 @@ impl CpuiAgentApp {
             selected_project_id,
             tasks,
             selected_task_id,
-            view_mode: ViewMode::FleetBoard,
+            view_mode: ViewMode::SessionDetail,
             session_filter: SessionFilter::All,
             session_search: String::new(),
             timeline_filter: TimelineFilter::All,
@@ -407,11 +435,23 @@ impl CpuiAgentApp {
             browser_history_idx: None,
             browser_form_values: HashMap::new(),
             repo_path_input,
-            task_title_input: t!("demo-title").to_string(),
-            task_prompt_input: t!("demo-prompt").to_string(),
+            task_title_input: String::new(),
+            task_prompt_input: String::new(),
             check_command_input,
-            active_tab: DetailTab::Timeline,
+            active_tab: DetailTab::DiffReview,
             sidebar_width,
+            inspector_width: 364.0,
+            sidebar_open: true,
+            inspector_open: true,
+            show_project_form: false,
+            opening_project: false,
+            raw_diff: false,
+            show_session_filter: false,
+            show_task_options: false,
+            show_timeline: false,
+            collapsed_projects: HashSet::new(),
+            project_drafts: HashMap::new(),
+            repair_drafts: HashMap::new(),
             language,
             appearance,
             step_delay_ms,
@@ -438,19 +478,110 @@ impl CpuiAgentApp {
 
     pub fn select_project(&mut self, project_id: &str) {
         if let Some(proj) = self.projects.iter().find(|p| p.id == project_id).cloned() {
-            self.selected_project_id = Some(proj.id);
-            self.repo_path_input = proj.path;
-            self.check_command_input = proj.default_check_command;
-            self.inline_error = None;
+            self.activate_project(&proj);
             self.sync_meta();
         }
     }
 
-    pub fn select_task(&mut self, task_id: String) {
-        self.selected_task_id = Some(task_id);
+    fn activate_project(&mut self, project: &PersistedProject) {
+        if self.selected_project_id.as_deref() != Some(&project.id) {
+            if let Some(previous) = self.selected_project_id.take() {
+                self.project_drafts.insert(
+                    previous,
+                    ProjectDraft {
+                        title: std::mem::take(&mut self.task_title_input),
+                        prompt: std::mem::take(&mut self.task_prompt_input),
+                        check_command: std::mem::take(&mut self.check_command_input),
+                        dependency: self.selected_dependency_task.take(),
+                    },
+                );
+                let draft =
+                    self.project_drafts
+                        .remove(&project.id)
+                        .unwrap_or_else(|| ProjectDraft {
+                            check_command: project.default_check_command.clone(),
+                            ..ProjectDraft::default()
+                        });
+                self.task_title_input = draft.title;
+                self.task_prompt_input = draft.prompt;
+                self.check_command_input = draft.check_command;
+                self.selected_dependency_task = draft.dependency;
+            }
+            self.shell_pending_approval = None;
+            self.selected_project_id = Some(project.id.clone());
+        }
+        self.repo_path_input = project.path.clone();
+        self.inline_error = None;
+    }
+
+    fn focus_thread(&mut self, next: Option<String>) {
+        if self.selected_task_id != next {
+            if let Some(previous) = self.selected_task_id.take() {
+                let draft = std::mem::take(&mut self.repair_instruction_input);
+                if !draft.is_empty() {
+                    self.repair_drafts.insert(previous, draft);
+                }
+            }
+            self.repair_instruction_input = next
+                .as_ref()
+                .and_then(|id| self.repair_drafts.remove(id))
+                .unwrap_or_default();
+            // An approval must never be carried over to a different worktree.
+            self.shell_pending_approval = None;
+            self.selected_task_id = next;
+        }
         self.selected_diff_file = None;
         self.timeline_filter = TimelineFilter::All;
+        self.show_timeline = false;
         self.view_mode = ViewMode::SessionDetail;
+    }
+
+    pub fn select_task(&mut self, task_id: String) {
+        if let Some(task) = self.tasks.iter().find(|t| t.id == task_id)
+            && let Some(project) = self
+                .projects
+                .iter()
+                .find(|p| task.repo_path == Path::new(&p.path))
+            && Some(&project.id) != self.selected_project_id.as_ref()
+        {
+            let id = project.id.clone();
+            self.select_project(&id);
+        }
+        self.focus_thread(Some(task_id));
+    }
+
+    pub fn new_thread(&mut self) {
+        self.focus_thread(None);
+        self.show_task_options = false;
+        self.inline_error = None;
+    }
+
+    pub fn send_thread(&mut self) {
+        let prompt = self.task_prompt_input.trim();
+        if prompt.is_empty() {
+            self.inline_error = Some(t!("prompt-empty"));
+            return;
+        }
+        if self.task_title_input.trim().is_empty() {
+            self.task_title_input = prompt
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(64)
+                .collect();
+        }
+        if self.start_task_from_composer().is_ok() {
+            self.task_title_input.clear();
+            self.task_prompt_input.clear();
+            self.selected_dependency_task = None;
+            self.show_task_options = false;
+            self.show_timeline = false;
+            self.view_mode = ViewMode::SessionDetail;
+            if let Some(project) = &self.selected_project_id {
+                self.collapsed_projects.remove(project);
+            }
+        }
     }
 
     // ---- Native Agent & BYO-Agent Hub ----
@@ -777,6 +908,7 @@ impl CpuiAgentApp {
     }
 
     pub fn inject_context_to_prompt(&mut self, text: &str, label: &str) {
+        self.new_thread();
         if !self.task_prompt_input.trim().is_empty() {
             self.task_prompt_input.push_str("\n\n");
         }
@@ -788,6 +920,8 @@ impl CpuiAgentApp {
     }
 
     pub fn inject_context_to_repair(&mut self, text: &str, label: &str) {
+        self.view_mode = ViewMode::SessionDetail;
+        self.show_timeline = false;
         if !self.repair_instruction_input.trim().is_empty() {
             self.repair_instruction_input.push_str("\n\n");
         }
@@ -961,8 +1095,9 @@ impl CpuiAgentApp {
 
         self.projects.retain(|p| p.id != project.id);
         self.projects.insert(0, project.clone());
-        self.selected_project_id = Some(project.id.clone());
-        self.repo_path_input = project.path.clone();
+        self.activate_project(&project);
+        self.show_project_form = false;
+        self.new_thread();
         self.task_title_input = t!("demo-title").to_string();
         self.task_prompt_input = t!("demo-prompt").to_string();
         self.check_command_input = demo.default_check_command;
@@ -981,8 +1116,28 @@ impl CpuiAgentApp {
             self.inline_error = Some(t!("repo-required"));
             return;
         }
-        let path = Path::new(&raw);
-        match self.workspace_mgr.inspect_repo(path) {
+        if self.opening_project {
+            return;
+        }
+        self.opening_project = true;
+        self.inline_error = None;
+        let manager = Arc::clone(&self.workspace_mgr);
+        let tx = self.workbench_tx.clone();
+        let wake = self.wake_cb.clone();
+        thread::spawn(move || {
+            let result = manager.inspect_repo(Path::new(&raw));
+            let _ = tx.send(WorkbenchEvent::ProjectInspected {
+                requested_path: raw,
+                result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    fn finish_opening_project(&mut self, result: Result<RepoInfo, WorkspaceError>) {
+        match result {
             Ok(info) => {
                 let name = info
                     .root_path
@@ -991,23 +1146,40 @@ impl CpuiAgentApp {
                     .unwrap_or("repository")
                     .to_string();
                 let root_str = info.root_path.to_string_lossy().into_owned();
-                let id = format!(
-                    "repo-{name}-{}",
-                    info.head_commit.chars().take(6).collect::<String>()
-                );
+                let existing = self.projects.iter().find(|p| p.path == root_str);
+                let id = if let Some(project) = existing {
+                    project.id.clone()
+                } else {
+                    // Clones may have both the same folder name and the same HEAD.
+                    let base = format!(
+                        "repo-{name}-{}",
+                        info.head_commit.chars().take(6).collect::<String>()
+                    );
+                    let mut id = base.clone();
+                    let mut suffix = 2;
+                    while self.projects.iter().any(|p| p.id == id) {
+                        id = format!("{base}-{suffix}");
+                        suffix += 1;
+                    }
+                    id
+                };
                 let project = PersistedProject {
-                    id: id.clone(),
+                    id,
                     name,
                     path: root_str.clone(),
                     base_branch: info.current_branch,
-                    default_check_command: self.check_command_input.trim().to_string(),
-                    is_demo: false,
+                    default_check_command: match existing {
+                        Some(project) => project.default_check_command.clone(),
+                        None if self.selected_project_id.is_some() => default_demo_check_command(),
+                        None => self.check_command_input.trim().to_string(),
+                    },
+                    is_demo: existing.is_some_and(|p| p.is_demo),
                 };
                 self.projects.retain(|p| p.path != root_str);
                 self.projects.insert(0, project.clone());
-                self.selected_project_id = Some(id);
-                self.repo_path_input = root_str;
-                self.inline_error = None;
+                self.activate_project(&project);
+                self.show_project_form = false;
+                self.new_thread();
                 self.sync_meta();
                 self.pending_toasts.push(PendingToast {
                     message: t!(
@@ -1064,8 +1236,8 @@ impl CpuiAgentApp {
             })
             .map_err(|e| self.show_inline_error(i18n::task_error_message(e)))?;
 
-        self.selected_task_id = Some(task_id.clone());
-        self.active_tab = DetailTab::Timeline;
+        self.focus_thread(Some(task_id.clone()));
+        self.active_tab = DetailTab::DiffReview;
         self.selected_diff_file = None;
         self.inline_error = None;
         Ok(task_id)
@@ -1076,9 +1248,10 @@ impl CpuiAgentApp {
         self.selected_reviewer_adapter = "scripted-mvp".to_string();
         self.selected_dependency_task = None;
         self.init_demo_repo()?;
-        let task_id = self.start_task_from_composer()?;
-        self.view_mode = ViewMode::SessionDetail;
-        Ok(task_id)
+        let id = self.start_task_from_composer()?;
+        self.task_title_input.clear();
+        self.task_prompt_input.clear();
+        Ok(id)
     }
 
     pub fn launch_demo_fleet(&mut self) -> Result<Vec<String>, String> {
@@ -1137,7 +1310,7 @@ impl CpuiAgentApp {
             })
             .map_err(i18n::task_error)?;
 
-        self.selected_task_id = Some(id1.clone());
+        self.focus_thread(Some(id1.clone()));
         self.view_mode = ViewMode::FleetBoard;
         self.inline_error = None;
         self.pending_toasts.push(PendingToast {
@@ -1155,7 +1328,7 @@ impl CpuiAgentApp {
         match self.orchestrator.request_repair(task_id, instructions) {
             Ok(()) => {
                 self.repair_instruction_input.clear();
-                self.active_tab = DetailTab::Timeline;
+                self.show_timeline = false;
             }
             Err(err) => {
                 self.pending_toasts.push(PendingToast {
@@ -1176,6 +1349,7 @@ impl CpuiAgentApp {
         let default_prompt = self.task_prompt_input == t!("demo-prompt").to_string();
         if ui.set_language(next.tag()) {
             self.language = next;
+            ui.set_title(brand::title());
             if default_title {
                 self.task_title_input = t!("demo-title").to_string();
             }
@@ -1228,6 +1402,15 @@ impl CpuiAgentApp {
 
         while let Ok(event) = self.workbench_rx.try_recv() {
             match event {
+                WorkbenchEvent::ProjectInspected {
+                    requested_path,
+                    result,
+                } => {
+                    self.opening_project = false;
+                    if self.repo_path_input.trim() == requested_path {
+                        self.finish_opening_project(result);
+                    }
+                }
                 WorkbenchEvent::AgentProbeCompleted { id, status } => {
                     self.agent_probes.insert(id, status);
                 }
@@ -1355,68 +1538,75 @@ impl CpuiAgentApp {
         }
     }
 
+    pub(crate) fn sidebar_visible(&self, width: f32) -> bool {
+        self.sidebar_open
+            && (width >= 1000.0
+                || self.view_mode != ViewMode::SessionDetail
+                || !self.inspector_open)
+    }
+
     fn render_top_bar(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        let summary = FleetSummary::from_tasks(&self.tasks);
         let width = ui.window_size().0;
-
         ui.row()
             .w_fill()
             .px(12)
-            .py(10)
+            .py(5)
             .gap(10)
             .items_center()
-            .flex_wrap()
             .bg(t.surface)
             .children(|ui| {
-                if width >= 1024.0 {
-                    ui.icon(IconName::Layers).size(18).text_color(t.accent);
-                    ui.heading("CPUI Agent");
+                let sidebar = self.sidebar_visible(width);
+                if ui
+                    .button(t!("toggle-sidebar"))
+                    .icon(if sidebar {
+                        IconName::Sidebar
+                    } else {
+                        IconName::SidebarCollapsed
+                    })
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(t!("toggle-sidebar"))
+                    .clicked()
+                {
+                    self.sidebar_open = !sidebar;
+                    if self.sidebar_open && width < 1000.0 {
+                        self.inspector_open = false;
+                    }
                 }
-
                 let mut mode = self.view_mode;
-                ui.segmented(&mut mode).small().children(|s| {
-                    s.item(ViewMode::FleetBoard, t!("nav-board"))
-                        .icon(IconName::Layers);
-                    s.item(ViewMode::SessionDetail, t!("nav-session"))
-                        .icon(IconName::FileText);
-                    s.item(ViewMode::Agents, t!("nav-agents"))
-                        .icon(IconName::Plug);
-                    s.item(ViewMode::AiShell, t!("nav-shell"))
-                        .icon(IconName::Terminal);
-                    s.item(ViewMode::AiBrowser, t!("nav-browser"))
-                        .icon(IconName::Compass);
-                });
+                ui.segmented(&mut mode)
+                    .aria_label(t!("nav-main"))
+                    .children(|s| {
+                        for (view, icon, label) in [
+                            (
+                                ViewMode::SessionDetail,
+                                IconName::MessageSquare,
+                                t!("thread-home"),
+                            ),
+                            (ViewMode::FleetBoard, IconName::Layers, t!("nav-board")),
+                            (ViewMode::Agents, IconName::Users, t!("nav-agents")),
+                            (ViewMode::AiBrowser, IconName::Compass, t!("nav-browser")),
+                        ] {
+                            s.item(view, &label).icon(icon).icon_only().tooltip(label);
+                        }
+                    });
                 self.view_mode = mode;
+                ui.spacer();
                 if ui
                     .button(t!("switch-language"))
                     .icon(IconName::Globe)
-                    .outline()
+                    .ghost()
                     .small()
                     .clicked()
                 {
                     self.switch_language(ui);
                 }
-
-                ui.spacer();
-
-                if width >= 1360.0 && summary.running > 0 {
-                    ui.badge(t!("count-running", count = summary.running))
-                        .primary();
-                }
-                let queued_total = summary.queued + summary.waiting;
-                if width >= 1360.0 && queued_total > 0 {
-                    ui.badge(t!("count-queued", count = queued_total));
-                }
-                if width >= 1150.0 && summary.awaiting_approval > 0 {
-                    ui.badge(t!("count-approval", count = summary.awaiting_approval))
-                        .warning();
-                }
-
                 let mut appearance = self.appearance;
                 if ui
                     .select(&mut appearance, &choices(APPEARANCE_OPTIONS))
-                    .w(104)
+                    .w(102)
                     .small()
                     .changed()
                 {
@@ -1424,8 +1614,33 @@ impl CpuiAgentApp {
                     ui.set_appearance(appearance);
                     self.sync_meta();
                 }
+                if mode == ViewMode::SessionDetail
+                    && ui
+                        .button(t!("toggle-inspector"))
+                        .icon(if self.inspector_open {
+                            IconName::PanelRight
+                        } else {
+                            IconName::PanelRightToEditor
+                        })
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .tooltip(t!("toggle-inspector"))
+                        .clicked()
+                {
+                    self.inspector_open = !self.inspector_open;
+                }
             });
         ui.separator();
+    }
+
+    fn render_main(&mut self, ui: &mut Ui<'_>) {
+        match self.view_mode {
+            ViewMode::FleetBoard => views::board::render_board(self, ui),
+            ViewMode::SessionDetail => views::workspace::render_workspace(self, ui),
+            ViewMode::Agents => views::agents::render_agents(self, ui),
+            ViewMode::AiBrowser => views::browser::render_browser(self, ui),
+        }
     }
 }
 
@@ -1455,29 +1670,43 @@ impl App for CpuiAgentApp {
             self.window_initialized = true;
         }
 
+        // Keep notifications away from the terminal input and the approval controls.
+        ui.set_toast_position(cpui::ToastPosition::TopCenter);
+        ui.set_toast_insets(cpui::Edges {
+            top: 92.0,
+            ..cpui::Edges::default()
+        });
         self.drain_events(ui);
+        if let Some([path]) = ui.file_dialog_result("choose-repo")
+            && !self.opening_project
+        {
+            self.repo_path_input = path.to_string_lossy().into_owned();
+            self.open_repo_from_input();
+        }
 
         let t = ui.theme();
         ui.column().fill().bg(t.background).children(|ui| {
             self.render_top_bar(ui);
 
-            let mut sidebar_w = self.sidebar_width;
-            ui.column().fill().children(|ui| {
-                ui.resizable(&mut sidebar_w)
-                    .min(260)
-                    .max(420)
-                    .first(|ui| {
-                        views::sidebar::render_sidebar(self, ui);
-                    })
-                    .second(|ui| match self.view_mode {
-                        ViewMode::FleetBoard => views::board::render_board(self, ui),
-                        ViewMode::SessionDetail => views::workspace::render_workspace(self, ui),
-                        ViewMode::Agents => views::agents::render_agents(self, ui),
-                        ViewMode::AiShell => views::shell::render_shell(self, ui),
-                        ViewMode::AiBrowser => views::browser::render_browser(self, ui),
-                    });
-            });
-            self.sidebar_width = sidebar_w;
+            if self.sidebar_visible(ui.window_size().0) {
+                let mut sidebar_w = self.sidebar_width;
+                let min_rest = if self.view_mode == ViewMode::SessionDetail && self.inspector_open {
+                    708
+                } else {
+                    490
+                };
+                ui.column().fill().children(|ui| {
+                    ui.resizable(&mut sidebar_w)
+                        .min(210)
+                        .max(360)
+                        .min_rest(min_rest)
+                        .first(|ui| views::sidebar::render_sidebar(self, ui))
+                        .second(|ui| self.render_main(ui));
+                });
+                self.sidebar_width = sidebar_w;
+            } else {
+                self.render_main(ui);
+            }
         });
     }
 }

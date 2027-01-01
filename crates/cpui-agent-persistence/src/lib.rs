@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -190,7 +191,7 @@ impl Default for WorkspaceSettings {
         Self {
             language: UiLanguage::default(),
             appearance: "system".to_string(),
-            sidebar_width: 300.0,
+            sidebar_width: 248.0,
             step_delay_ms: 200,
             max_concurrency: default_max_concurrency(),
         }
@@ -227,6 +228,17 @@ impl Default for PersistedWorkspace {
 #[derive(Debug, Clone)]
 pub struct JsonFileStore {
     path: PathBuf,
+}
+
+// On Windows an overlapping open or replacement of the destination can
+// return ERROR_ACCESS_DENIED. Only guard reads and the final rename. Each
+// writer can prepare its own temporary file without holding this lock.
+#[cfg(windows)]
+fn workspace_file_guard() -> std::sync::MutexGuard<'static, ()> {
+    static ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ACCESS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl JsonFileStore {
@@ -270,23 +282,36 @@ impl JsonFileStore {
     }
 
     pub fn load(&self) -> Result<PersistedWorkspace, PersistenceError> {
-        if !self.path.exists() {
-            return Ok(PersistedWorkspace::default());
-        }
-        let raw = fs::read_to_string(&self.path)?;
+        let raw = {
+            #[cfg(windows)]
+            let _guard = workspace_file_guard();
+            match fs::read_to_string(&self.path) {
+                Ok(raw) => raw,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(PersistedWorkspace::default());
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         let mut workspace: PersistedWorkspace = serde_json::from_str(&raw)?;
         mark_inflight_tasks_interrupted(&mut workspace);
         Ok(workspace)
     }
 
     pub fn save(&self, workspace: &PersistedWorkspace) -> Result<(), PersistenceError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let serialized = serde_json::to_string_pretty(workspace)?;
-        let tmp_path = self.path.with_extension("json.tmp");
-        fs::write(&tmp_path, serialized)?;
-        fs::rename(&tmp_path, &self.path)?;
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        // A private file per save prevents another writer from renaming our
+        // temporary file. Keep it beside the destination for an atomic replace.
+        let serialized = serde_json::to_vec_pretty(workspace)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(&serialized)?;
+        // Close the writer before publishing its path. A subsequent save can
+        // then replace the new destination as soon as the rename completes.
+        let path = tmp.into_temp_path();
+        #[cfg(windows)]
+        let _guard = workspace_file_guard();
+        path.persist(&self.path).map_err(|err| err.error)?;
         Ok(())
     }
 }
@@ -434,6 +459,32 @@ mod tests {
         store.save(&ws).unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded, ws);
+    }
+
+    #[test]
+    fn concurrent_saves_publish_only_complete_snapshots() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("workspace.json");
+        let snapshots = ["task-a", "task-b"].map(|id| PersistedWorkspace {
+            tasks: vec![sample_task(id, "awaiting_approval")],
+            ..PersistedWorkspace::default()
+        });
+        let start = std::sync::Barrier::new(2);
+        let write = |ws: &PersistedWorkspace| {
+            let store = JsonFileStore::new(path.clone());
+            start.wait();
+            for _ in 0..8 {
+                store.save(ws).unwrap();
+                // The other writer may have won, but readers must always see
+                // one complete snapshot.
+                assert!(snapshots.contains(&store.load().unwrap()));
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| write(&snapshots[0]));
+            write(&snapshots[1]);
+        });
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]

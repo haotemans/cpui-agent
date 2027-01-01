@@ -4,7 +4,7 @@ mod events;
 
 use std::sync::Once;
 
-pub use events::{notification, review_summary, timeline_detail, timeline_title};
+pub use events::{chat_detail, notification, review_summary, timeline_detail, timeline_title};
 
 use cpui::i18n::{Message, Translations};
 use cpui::t;

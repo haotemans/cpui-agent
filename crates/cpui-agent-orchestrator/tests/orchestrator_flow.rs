@@ -486,7 +486,24 @@ fn interrupted_task_can_be_resumed_after_reload() {
     });
 
     let store = Arc::new(JsonFileStore::new(store_path));
-    let mut persisted = store.load().unwrap();
+    // The in-memory status is visible before the worker's final save. Wait for
+    // that snapshot before simulating an interruption in the persisted task.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut persisted = loop {
+        let snapshot = store.load().unwrap();
+        if snapshot
+            .tasks
+            .iter()
+            .any(|t| t.id == done.id && t.status == "awaiting_approval")
+        {
+            break snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "final task snapshot was not saved"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let task_entry = persisted
         .tasks
         .iter_mut()
