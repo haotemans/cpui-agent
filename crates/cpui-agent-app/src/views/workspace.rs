@@ -235,10 +235,19 @@ fn render_roster_strip(ui: &mut Ui<'_>, task: &TaskRecord) {
                 .primary();
             ui.badge(t!("roster-reviewer", adapter = &task.reviewer_adapter_id))
                 .icon(IconName::Eye);
-            ui.badge(t!("roster-depends", id = task.depends_on.clone().unwrap_or_else(, ,  t!("none").to_string())))
-            .icon(IconName::GitBranch);
+            let dependency = task
+                .depends_on
+                .clone()
+                .unwrap_or_else(|| t!("none").to_string());
+            ui.badge(t!("roster-depends", id = dependency))
+                .icon(IconName::GitBranch);
             ui.spacer();
-            ui.badge(t!("roster-diff", files = task.diff.files.len(), added = task.diff.total_additions, removed = task.diff.total_deletions));
+            ui.badge(t!(
+                "roster-diff",
+                files = task.diff.files.len(),
+                added = task.diff.total_additions,
+                removed = task.diff.total_deletions
+            ));
         });
 }
 
