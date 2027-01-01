@@ -736,7 +736,6 @@ impl Orchestrator {
                     orch.emit_toast(format!("Merge failed for {tid}: {msg}"), true);
                 }
             }
-            orch.persist_all();
         });
 
         Ok(())
@@ -795,7 +794,6 @@ impl Orchestrator {
             });
             orch.notify_dep_change();
             orch.emit_toast(format!("Rejected and discarded {tid}"), false);
-            orch.persist_all();
         });
 
         Ok(())
@@ -869,7 +867,6 @@ impl Orchestrator {
                 controls.remove(task_id);
             }
         }
-        self.persist_all();
     }
 
     fn execute_workflow(
@@ -1510,6 +1507,17 @@ impl Orchestrator {
             f(task);
             task.clone()
         };
+        // A user may close the window as soon as the reply appears. Publish
+        // every settled state to disk before waking the desktop, with no task
+        // lock held during I/O. No later cleanup write should race a restart.
+        if !snap.status.is_active() {
+            self.persist_all();
+            if self.get_task(task_id).is_none_or(|current| {
+                current.status != snap.status || current.attempt != snap.attempt
+            }) {
+                return;
+            }
+        }
         self.emit_snapshot(&snap);
     }
 
@@ -1579,7 +1587,11 @@ impl Orchestrator {
             native_agent: meta.native_agent.clone(),
         };
         drop(meta);
-        let _ = store.save(&ws);
+        let saved = store.save(&ws);
+        drop(_save);
+        if let Err(error) = saved {
+            self.emit_toast(format!("Workspace save failed: {error}"), true);
+        }
     }
 }
 

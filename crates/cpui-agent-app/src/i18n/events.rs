@@ -296,6 +296,9 @@ fn error_detail(error: &str) -> String {
 }
 
 pub fn notification(message: &str) -> String {
+    if let Some(error) = message.strip_prefix("Workspace save failed: ") {
+        return t!("workspace-save-error", error = error).to_string();
+    }
     if let Some(task) = message.strip_prefix("Task ") {
         if let Some(id) = task.strip_suffix(" is ready for approval") {
             return t!("toast-approval", id = id).to_string();

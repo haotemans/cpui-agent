@@ -709,3 +709,46 @@ fn changing_connection_never_reroutes_a_submitted_message() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0]["body"].to_string().contains("First answer"));
 }
+
+#[test]
+fn a_settled_reply_is_on_disk_before_the_desktop_is_notified() {
+    use cpui_agent_orchestrator::OrchestratorEvent;
+    use std::sync::Mutex;
+    let tmp = tempdir().unwrap();
+    let fixture = DemoRepoFixture::create_or_reset(&tmp.path().join("real")).unwrap();
+    let path = tmp.path().join("workspace.json");
+    let (orch, events) = make_orchestrator(tmp.path().join("wt"), path.clone(), Duration::ZERO, 1);
+    let model = Model::replies(&["Ready for a follow-up."]);
+    orch.sync_native_agent(
+        &NativeAgentConfig {
+            connection: model.connection.clone(),
+            custom_notes: String::new(),
+        },
+        Default::default(),
+    );
+    let events = Mutex::new(events);
+    let (tx, rx) = mpsc::channel();
+    // This runs synchronously in the publisher, so it cannot accidentally wait
+    // for a trailing write or pass because the CI runner is fast.
+    orch.set_wake_callback(Arc::new(move || {
+        for event in events.lock().unwrap().try_iter() {
+            if let OrchestratorEvent::TaskSnapshot(task) = event
+                && !task.status.is_active()
+            {
+                let saved = JsonFileStore::new(path.clone()).load().unwrap();
+                let on_disk = saved.tasks.iter().find(|row| row.id == task.id).unwrap();
+                tx.send((
+                    task.status.clone(),
+                    on_disk.status.clone(),
+                    on_disk.timeline.len() == task.timeline.len(),
+                ))
+                .unwrap();
+            }
+        }
+    }));
+    orch.start_task(native_request(fixture.repo_path)).unwrap();
+    let (status, persisted, same_history) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(status, TaskStatus::AwaitingReply);
+    assert_eq!(persisted, "awaiting_reply");
+    assert!(same_history);
+}

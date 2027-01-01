@@ -77,6 +77,8 @@ fn native_chat_uses_the_configured_model_and_recovers_the_same_thread() {
         "金额分摊逻辑在 pricing.py 的 split_total 函数里。当前还没有校验份数。",
         r#"{"action":"read","path":"pricing.py"}"#,
         "可以在计算前检查份数是否大于零，并为零和负数各补一条测试。",
+        r#"{"action":"line","command":"git status --short"}"#,
+        r#"{"action":"done","message":"工作树干净，没有未提交的改动。"}"#,
     ]);
     ui.app.repo_path_input = fixture.repo_path.display().to_string();
     ui.app.open_repo_from_input();
@@ -94,6 +96,7 @@ fn native_chat_uses_the_configured_model_and_recovers_the_same_thread() {
     ui.app.models.draft = service.connection.clone();
     ui.app.models.result = None;
     ui.frame();
+    ui.advance(Duration::from_secs(8));
     preview(&mut ui, "yi-models");
     ui.click(Role::Button, "保存并使用");
     assert_eq!(ui.app.task_prompt_input, "帮我看看金额分摊的逻辑在哪里");
@@ -133,7 +136,7 @@ fn native_chat_uses_the_configured_model_and_recovers_the_same_thread() {
     drop(requests);
     let selected = ui.app.selected_task_id.clone();
     drop(ui);
-    let ui = desktop(temp.path());
+    let mut ui = desktop(temp.path());
     assert_eq!(ui.app.selected_task_id, selected);
     assert_eq!(
         ui.app.selected_task().unwrap().status,
@@ -141,6 +144,62 @@ fn native_chat_uses_the_configured_model_and_recovers_the_same_thread() {
     );
     assert_eq!(ui.app.models.current().unwrap().model, "yi-test");
     assert_eq!(ui.app.tasks.len(), 1);
+    let worktree = ui
+        .app
+        .selected_task()
+        .unwrap()
+        .worktree
+        .as_ref()
+        .unwrap()
+        .worktree_path
+        .clone();
+    ui.app.repair_instruction_input = "/终端 检查当前工作树是否有未提交的改动".into();
+    ui.frame();
+    ui.click(Role::Button, "在新终端中交给易");
+    let until = Instant::now() + Duration::from_secs(25);
+    while !ui
+        .app
+        .dock
+        .group
+        .selected()
+        .is_some_and(|tab| tab.live.at_prompt())
+    {
+        assert!(Instant::now() < until, "Waiting for the restored shell");
+        std::thread::sleep(Duration::from_millis(20));
+        ui.frame();
+    }
+    assert_eq!(ui.app.dock.group.selected().unwrap().initial_dir, worktree);
+    assert_eq!(service.requests.lock().unwrap().len(), 4);
+    preview(&mut ui, "yi-native-handoff");
+    ui.click(Role::Button, "开始接力");
+    let until = Instant::now() + Duration::from_secs(25);
+    loop {
+        let term = &ui.app.dock.group.selected().unwrap().live;
+        if matches!(
+            term.control(),
+            cpui_agent_tools::terminal::Control::Finished(_)
+        ) {
+            break;
+        }
+        assert!(Instant::now() < until, "{:?}", term.control());
+        std::thread::sleep(Duration::from_millis(20));
+        ui.frame();
+    }
+    preview(&mut ui, "yi-native-terminal");
+    assert_eq!(ui.app.selected_task_id, selected);
+    let requests = service.requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[4]["body"].to_string().contains("检查当前工作树"));
+    assert!(
+        requests[5]["body"]
+            .to_string()
+            .contains("git status --short")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["body"]["model"] == "yi-test")
+    );
 }
 
 #[test]

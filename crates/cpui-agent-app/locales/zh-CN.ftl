@@ -253,6 +253,7 @@ task-not-found = 未找到任务 { $id }
 task-invalid-state = 当前任务状态（{ $status }）不支持此操作（{ $action }）
 task-invalid-input = 输入无效。{ $error }
 task-missing-worktree = 找不到任务 { $id } 的工作树
+workspace-save-error = 未能保存工作区，请检查数据目录的可用空间和写入权限。{ $error }
 workspace-error = 工作区出错。{ $error }
 browser-invalid = 网址无效。{ $error }
 browser-blocked = 当前访问策略阻止了这个网址。{ $error }

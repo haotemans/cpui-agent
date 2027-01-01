@@ -253,6 +253,7 @@ task-not-found = task not found: { $id }
 task-invalid-state = invalid task state `{ $status }` for action `{ $action }`
 task-invalid-input = invalid input: { $error }
 task-missing-worktree = missing worktree for task: { $id }
+workspace-save-error = Could not save the workspace. Check disk space and write access to the data folder. { $error }
 workspace-error = workspace error: { $error }
 browser-invalid = invalid URL: { $error }
 browser-blocked = URL blocked by browser policy: { $error }
