@@ -1,6 +1,9 @@
 ## Navigation
 
 app-title = Yi
+mark-rest = Yi · Yin and yang
+mark-worker = Active chat · Worker is making changes
+mark-reviewer = Active chat · Reviewer is checking the changes
 switch-language = 简体中文
 nav-board = Fleet Board
 nav-agents = Agents

@@ -1,26 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+     width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
   <title id="title">易 · Yi</title>
+  <desc id="desc">阴阳双鱼共用一个圆心，彼此旋转半周重合，鱼眼反色。</desc>
   <defs>
-    <linearGradient id="ink" x1="0" y1="0" x2=".75" y2="1">
-      <stop stop-color="#292b35"/>
-      <stop offset=".58" stop-color="#17181f"/>
-      <stop offset="1" stop-color="#111117"/>
-    </linearGradient>
-    <linearGradient id="cinnabar" x1=".2" y1="1" x2=".9" y2="0">
-      <stop stop-color="#ff662c"/>
-      <stop offset=".56" stop-color="#ff4d22"/>
-      <stop offset="1" stop-color="#f23c1b"/>
-    </linearGradient>
-    <!-- Each agent has one open end and one arm inside its partner. -->
-    <path id="agent" d="M95 36 H161 Q166 36 170 40 L185 55 Q188 58 185 61
-      L170 76 Q167 79 162 79 H96 A28 28 0 0 0 96 135 H160 A14 14 0 0 1 160 163 H88 Q83 163 79 167
-      L62 184 Q58 188 54 184 L40 170 Q36 166 36 160 V96 Q36 90 40 86
-      L86 40 Q90 36 95 36 Z"/>
+    <g id="fish">
+      <path d="M0 -116 A116 116 0 0 1 0 116 A58 58 0 0 0 0 0 A58 58 0 0 1 0 -116Z"/>
+      <circle cy="-58" r="18" fill="currentColor"/>
+    </g>
   </defs>
-  <path fill="url(#ink)" d="M76 3H180C207 3 221 7 235 21S253 49 253 76V180C253 207 249 221 235 235S207 253 180 253H76C49 253 35 249 21 235S3 207 3 180V76C3 49 7 35 21 21S49 3 76 3Z"/>
-  <g transform="rotate(-45 128 128)">
-    <use xlink:href="#agent" fill="#fff8ef"/>
-    <use xlink:href="#agent" fill="url(#cinnabar)" transform="rotate(180 128 128)"/>
+  <g transform="translate(128 128)">
+    <circle r="119" fill="#101820" stroke="#838482" stroke-width="6"/>
+    <use id="yang" xlink:href="#fish" fill="#fffaf0" color="#101820"/>
+    <use id="yin" xlink:href="#fish" fill="#101820" color="#fffaf0" transform="rotate(180)"/>
   </g>
 </svg>

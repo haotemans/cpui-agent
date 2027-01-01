@@ -23,6 +23,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     assert_eq!(ui.app.language, UiLanguage::SimplifiedChinese);
     assert_eq!(brand::title(), "易");
     assert!(ui.find(Role::Label, "易").is_some());
+    assert!(ui.find(Role::Image, "易 · 阴阳相生").is_some());
     assert!(ui.find(Role::Button, "打开仓库").is_some());
     assert!(ui.find(Role::Button, "运行演示").is_some());
     assert!(ui.find(Role::Button, "新会话").is_some());
@@ -51,6 +52,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.click(Role::Button, "English");
     assert_eq!(brand::title(), "Yi");
     assert!(ui.find(Role::Label, "Yi").is_some());
+    assert!(ui.find(Role::Image, "Yi · Yin and yang").is_some());
     assert!(ui.find(Role::Button, "Approve & Run").is_some());
     assert_eq!(
         ui.app.inline_error.as_ref().unwrap().to_string(),
@@ -80,6 +82,7 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
     ui.click(Role::Button, "简体中文");
     assert_eq!(brand::title(), "易");
     assert!(ui.find(Role::RadioButton, "任务看板").is_some());
+    assert!(ui.find(Role::Image, "易 · 阴阳相生").is_some());
     assert_eq!(ui.app.task_title_input, "用户草稿 project α");
     assert_eq!(ui.app.task_prompt_input, "Keep {prompt} unchanged");
     assert_eq!(ui.app.check_command_input, "echo ok");
@@ -144,4 +147,34 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         ui.app.selected_task().unwrap().status,
         TaskStatus::AwaitingApproval
     );
+
+    // Exercise only the UI snapshot. Leave the real task awaiting human approval.
+    ui.app.tasks[0].status = TaskStatus::WorkerRunning { attempt: 2 };
+    ui.frame();
+    assert!(
+        ui.find(Role::Image, "Active chat · Worker is making changes")
+            .is_some()
+    );
+    ui.click(Role::RadioButton, "Fleet Board");
+    assert!(ui.find(Role::Image, "Yi · Yin and yang").is_some());
+    ui.click(Role::RadioButton, "Chat");
+    ui.app.tasks[0].status = TaskStatus::ReviewerRunning { attempt: 2 };
+    ui.frame();
+    assert!(
+        ui.find(
+            Role::Image,
+            "Active chat · Reviewer is checking the changes"
+        )
+        .is_some()
+    );
+    ui.click(Role::Button, "简体中文");
+    assert!(
+        ui.find(Role::Image, "当前会话 · 审查者正在检查改动")
+            .is_some()
+    );
+    ui.app.tasks[0].status = TaskStatus::AwaitingApproval;
+    ui.frame();
+    assert!(ui.find(Role::Image, "易 · 阴阳相生").is_some());
+    ui.click(Role::Button, "新会话");
+    assert!(ui.find(Role::Image, "易 · 阴阳相生").is_some());
 }
