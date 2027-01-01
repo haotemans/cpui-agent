@@ -318,13 +318,22 @@ fn ui_open_project_and_send_with_keyboard() {
 }
 
 #[test]
-fn ui_navigation_follows_sidebar_toggle_without_a_second_title_or_icon() {
+fn ui_navigation_uses_named_icons_and_hover_labels_without_duplicate_branding() {
     let tmp = tempdir().unwrap();
     let mut ui = make_harness(tmp.path().to_path_buf());
     for (width, height) in [(1280, 820), (860, 580)] {
         ui.resize(width, height);
         for mode in ["Fleet Board", "Agents", "AI Browser", "Chat"] {
+            let icon = ui.get(Role::RadioButton, mode).rect();
+            assert!(icon.w >= 24.0 && (icon.w - icon.h).abs() < 1.0);
+            assert!(ui.all(Role::Tooltip).is_empty());
+            ui.hover(Role::RadioButton, mode);
+            ui.advance(Duration::from_millis(300));
+            assert_eq!(ui.all(Role::Tooltip).len(), 1, "missing tooltip for {mode}");
+            assert!(ui.all(Role::Label).iter().any(|el| el.name() == Some(mode)));
             ui.click(Role::RadioButton, mode);
+            ui.leave();
+            ui.advance(Duration::from_millis(300));
             let toggle = ui.get(Role::Button, "Toggle projects and chats").rect();
             let chat = ui.get(Role::RadioButton, "Chat").rect();
             // The only space between these controls is the toolbar gap and segment inset.

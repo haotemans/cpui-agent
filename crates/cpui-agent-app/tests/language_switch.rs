@@ -55,6 +55,14 @@ fn chinese_default_switching_and_restart_preserve_user_content() {
         "请先输入本地 Git 仓库路径。"
     );
 
+    ui.hover(Role::RadioButton, "智能体");
+    ui.advance(Duration::from_millis(300));
+    assert_eq!(ui.all(Role::Tooltip).len(), 1);
+    assert!(
+        ui.all(Role::Label)
+            .iter()
+            .any(|el| el.name() == Some("智能体"))
+    );
     ui.click(Role::RadioButton, "智能体");
     assert!(ui.find(Role::Button, "扫描已安装的智能体").is_some());
     ui.click(Role::RadioButton, "AI 浏览器");

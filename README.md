@@ -6,11 +6,11 @@
 
 在左侧管理项目和会话，在中间描述任务，在右侧查看差异、检查结果和终端。每个任务使用独立的 Git 工作树，改动由你确认后合并。
 
-黑白双鱼图标和「易」只在系统标题栏显示一次。工具栏可切换会话、任务看板、智能体和 AI 浏览器。会话标题旁的状态标签显示当前进度。
+黑白双鱼图标和「易」只在系统标题栏显示一次。顶部导航只显示图标，悬停或用键盘聚焦时显示「会话」「任务看板」「智能体」或「AI 浏览器」。会话标题旁的状态标签显示当前进度。
 
 Yi keeps project sessions on the left, the conversation in the center and diffs, checks and a terminal on the right. Each task gets an isolated Git worktree. You decide which changes to merge. **Fleet Board** shows active tasks, reviews and history across projects.
 
-The native title bar shows Yi’s name and black and white fish icon. Use the toolbar to switch between Chat, Fleet Board, Agents and AI Browser. The badge beside the chat title shows the current task status.
+The native title bar shows Yi’s name and black and white fish icon. Hover over a navigation icon or move keyboard focus to it to see its name. The four icons open Chat, Fleet Board, Agents and AI Browser. The badge beside the chat title shows the current task status.
 
 The desktop opens in Simplified Chinese as **易**. Choose **English** in the toolbar for the English interface. Existing CPUI Agent workspaces open in place. The repository URL, internal crate names and data directory remain compatible with earlier versions.
 

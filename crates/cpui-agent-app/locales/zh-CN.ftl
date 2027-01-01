@@ -2,6 +2,7 @@
 
 app-title = 易
 switch-language = English
+nav-main = 主导航
 nav-board = 任务看板
 nav-agents = 智能体
 nav-browser = AI 浏览器

@@ -2,6 +2,7 @@
 
 app-title = Yi
 switch-language = 简体中文
+nav-main = Main navigation
 nav-board = Fleet Board
 nav-agents = Agents
 nav-browser = AI Browser

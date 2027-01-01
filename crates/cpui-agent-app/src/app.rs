@@ -1551,7 +1551,7 @@ impl CpuiAgentApp {
         ui.row()
             .w_fill()
             .px(12)
-            .py(9)
+            .py(5)
             .gap(10)
             .items_center()
             .bg(t.surface)
@@ -1576,16 +1576,22 @@ impl CpuiAgentApp {
                     }
                 }
                 let mut mode = self.view_mode;
-                ui.segmented(&mut mode).small().children(|s| {
-                    s.item(ViewMode::SessionDetail, t!("thread-home"))
-                        .icon(IconName::MessageSquare);
-                    s.item(ViewMode::FleetBoard, t!("nav-board"))
-                        .icon(IconName::Layers);
-                    s.item(ViewMode::Agents, t!("nav-agents"))
-                        .icon(IconName::Users);
-                    s.item(ViewMode::AiBrowser, t!("nav-browser"))
-                        .icon(IconName::Compass);
-                });
+                ui.segmented(&mut mode)
+                    .aria_label(t!("nav-main"))
+                    .children(|s| {
+                        for (view, icon, label) in [
+                            (
+                                ViewMode::SessionDetail,
+                                IconName::MessageSquare,
+                                t!("thread-home"),
+                            ),
+                            (ViewMode::FleetBoard, IconName::Layers, t!("nav-board")),
+                            (ViewMode::Agents, IconName::Users, t!("nav-agents")),
+                            (ViewMode::AiBrowser, IconName::Compass, t!("nav-browser")),
+                        ] {
+                            s.item(view, &label).icon(icon).icon_only().tooltip(label);
+                        }
+                    });
                 self.view_mode = mode;
                 ui.spacer();
                 if ui
