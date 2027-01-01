@@ -109,7 +109,17 @@ impl WorkspaceService for GitWorkspaceManager {
         }
 
         // Intent-to-add lets newly created files appear in `git diff`.
-        run_git(&handle.worktree_path, &["add", "-N", "."])?;
+        {
+            // Git for Windows can fail when two worktrees create the shared empty
+            // blob at once. Serialize only the index update, leaving diffs parallel.
+            #[cfg(windows)]
+            static INTENT_TO_ADD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            #[cfg(windows)]
+            let _guard = INTENT_TO_ADD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            run_git(&handle.worktree_path, &["add", "-N", "."])?;
+        }
 
         let name_status = run_git(
             &handle.worktree_path,
@@ -304,7 +314,16 @@ mod tests {
         fs::write(wt1.worktree_path.join("README.md"), "# Updated by wt1\n").unwrap();
         fs::write(wt2.worktree_path.join("notes.txt"), "hello from wt2\n").unwrap();
 
-        let diff1 = mgr.inspect_diff(&wt1).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let (diff1, diff2) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                start.wait();
+                mgr.inspect_diff(&wt1).unwrap()
+            });
+            start.wait();
+            let second = mgr.inspect_diff(&wt2).unwrap();
+            (first.join().unwrap(), second)
+        });
         assert_eq!(diff1.files.len(), 2);
         assert!(
             diff1.files.iter().any(|f| f.path == "notes.txt"
@@ -320,8 +339,8 @@ mod tests {
         assert!(diff1.unified_diff.contains("hello from wt1"));
         assert!(!diff1.unified_diff.contains("hello from wt2"));
 
-        let diff2 = mgr.inspect_diff(&wt2).unwrap();
         assert!(diff2.unified_diff.contains("hello from wt2"));
+        assert!(!diff2.unified_diff.contains("hello from wt1"));
 
         // Main repo remains clean.
         assert!(mgr.inspect_repo(&demo.repo_path).unwrap().is_clean);
