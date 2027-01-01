@@ -56,7 +56,7 @@ Engineering guidelines and repository invariants for coding agents working on **
 1. Edit and review locally. Do not run `cargo build`, `cargo run`, `cargo check`, `cargo test`, `cargo clippy`, cross-compilation scripts, or IDE tasks that compile code locally.
 2. Push the feature branch and check the cloud jobs for the intended commit. Use **Build Windows EXE** (`.github/workflows/build-windows.yml`) for the `cpui-agent-windows-x64` artifact. An authorized Linux cloud runner can also use `tools/build-windows-cross.sh`.
 3. Download the matching build into a fresh directory under `dist/`. For Actions, pin the run with `tools/download-windows-exe.ps1 -RunId <id>` or `tools/download-windows-exe.sh --run-id <id>`. Verify the executable against `SHA256SUMS.txt` before running it. See the [PowerShell quick start](README.md#quick-start).
-4. Launch the downloaded `cpui-agent.exe` directly and attach a debugger if needed. Use `--demo --data-dir <isolated-path>` for a smoke test. After source changes, repeat the cloud build and download.
+4. Launch the downloaded `cpui-agent.exe` directly and attach a debugger if needed. For a smoke test, use `--demo --data-dir <absolute-path>` with a fresh directory so Git resolves the demo worktrees correctly. After source changes, repeat the cloud build and download.
 
 If the cloud build fails or the matching artifact is unavailable, report the blocker. Never substitute an older release or fall back to local compilation.
 

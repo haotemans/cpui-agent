@@ -45,7 +45,7 @@ if (Test-Path $out) { throw "Choose a fresh folder to avoid overwriting $out" }
 if (!(Select-String -Path "$out\SHA256SUMS.txt" -Pattern '^[0-9a-f]{64}\s+cpui-agent\.exe$' -Quiet)) {
     throw "Missing executable checksum"
 }
-& "$out\cpui-agent.exe" --demo --data-dir ".\dist\demo-$runId"
+& "$out\cpui-agent.exe" --demo --data-dir "$PWD\dist\demo-$runId"
 ```
 
 Optional CLI flags:
