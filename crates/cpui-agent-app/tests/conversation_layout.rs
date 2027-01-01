@@ -147,10 +147,24 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     ui.app.repair_instruction_input = "补充一组边界条件".into();
     ui.frame();
     assert!(ui.find(Role::Label, &receipt_prompt).is_some());
+    assert!(
+        ui.find(
+            Role::Label,
+            "已实现 receipt.py，并在 test_receipt.py 中添加测试。"
+        )
+        .is_some()
+    );
     ui.click(Role::Button, &split);
     assert!(ui.app.repair_instruction_input.is_empty());
     assert!(ui.find(Role::Label, &receipt_prompt).is_none());
     assert!(ui.find(Role::Label, &split_prompt).is_some());
+    assert!(
+        ui.find(
+            Role::Label,
+            "已实现 ext_task_003.py，并在 test_ext_task_003.py 中添加测试。"
+        )
+        .is_some()
+    );
     preview(&mut ui, "yi-agent");
     ui.click(Role::Button, &receipt);
     assert_eq!(ui.app.repair_instruction_input, "补充一组边界条件");

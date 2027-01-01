@@ -443,7 +443,7 @@ chat-checks = Activity · { $count } checks
 ## Built-in demo conversation
 
 demo-inspecting = Inspecting pricing.py and test_pricing.py for “{ $title }”.
-demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total. Ready to check.
+demo-implemented = Added the max_discount_cents cap and tests for discounts and split_total.
 demo-repairing = Updating split_total to reject non-positive values of parts.
 demo-repaired-complete = Updated split_total to raise ValueError when parts is zero or negative.
 demo-repaired = Updated split_total to raise ValueError when parts <= 0. Running checks again.

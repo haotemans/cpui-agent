@@ -212,6 +212,8 @@ pub fn chat_detail(task: &TaskRecord, entry: &TimelineEntry) -> String {
     {
         t!("demo-scoped", title = &task.title, file = file)
     } else if let Some((file, tests)) = detail
+        .strip_suffix(" Ready to run verification checks.")
+        .unwrap_or(detail)
         .strip_prefix("Implemented `")
         .and_then(|s| s.strip_suffix("`."))
         .and_then(|s| s.split_once("` with unit tests in `"))
