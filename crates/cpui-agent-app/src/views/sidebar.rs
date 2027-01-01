@@ -1,4 +1,4 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus};
 
 use crate::app::{CpuiAgentApp, SessionFilter, tinted};
@@ -9,7 +9,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     ui.column().fill().p(12).gap(12).bg(t.muted).children(|ui| {
         // Project section with optional multi-project switcher
         ui.column().w_fill().gap(6).children(|ui| {
-            ui.text("PROJECT").text_sm().font_semibold().muted();
+            ui.text(t!("project")).text_sm().font_semibold().muted();
 
             if app.projects.len() > 1 {
                 let project_opts: Vec<(String, String)> = app
@@ -29,18 +29,23 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 {
                     app.select_project(&selected_proj);
                 }
+            } else if let Some(project) = app.selected_project() {
+                ui.text(format!("{} ({})", project.name, project.base_branch))
+                    .text_sm()
+                    .truncate()
+                    .w_fill();
             }
 
             ui.text_input(&mut app.repo_path_input)
-                .placeholder("/path/to/git/repo")
+                .placeholder(t!("repo-path"))
                 .w_fill()
                 .small();
-            ui.row().w_fill().gap(6).children(|ui| {
-                if ui.button("Open Repo").outline().small().clicked() {
+            ui.row().w_fill().flex_wrap().gap(6).children(|ui| {
+                if ui.button(t!("open-repo")).outline().small().clicked() {
                     app.open_repo_from_input();
                 }
                 if ui
-                    .button("Init Demo Repo")
+                    .button(t!("init-demo"))
                     .icon(IconName::FolderOpen)
                     .small()
                     .clicked()
@@ -62,12 +67,12 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             .items_center()
             .justify_between()
             .children(|ui| {
-                ui.text("SESSIONS").text_sm().font_semibold().muted();
+                ui.text(t!("sessions")).text_sm().font_semibold().muted();
                 ui.badge(format!("{}", app.tasks.len()));
             });
 
         ui.text_input(&mut app.session_search)
-            .placeholder("Filter sessions...")
+            .placeholder(t!("filter-sessions"))
             .icon(IconName::Search)
             .clearable()
             .w_fill()
@@ -75,10 +80,10 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
 
         let mut filter = app.session_filter;
         ui.segmented(&mut filter).small().w_fill().children(|s| {
-            s.item(SessionFilter::All, "All");
-            s.item(SessionFilter::Active, "Active");
-            s.item(SessionFilter::Review, "Review");
-            s.item(SessionFilter::Done, "Done");
+            s.item(SessionFilter::All, t!("all"));
+            s.item(SessionFilter::Active, t!("active"));
+            s.item(SessionFilter::Review, t!("review"));
+            s.item(SessionFilter::Done, t!("done"));
         });
         app.session_filter = filter;
 
@@ -96,9 +101,9 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         ui.scroll().fill().gap(6).children(|ui| {
             if tasks_snapshot.is_empty() {
                 ui.text(if app.tasks.is_empty() {
-                    "No sessions yet. Start a task or launch the demo fleet."
+                    t!("no-sessions")
                 } else {
-                    "No sessions match the current filter."
+                    t!("no-matching-sessions")
                 })
                 .text_sm()
                 .muted();
@@ -117,7 +122,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .worktree
                     .as_ref()
                     .map(|w| w.branch_name.clone())
-                    .unwrap_or_else(|| "pending branch".to_string());
+                    .unwrap_or_else(|| t!("pending-branch").to_string());
 
                 ui.key(task.id.as_str(), |ui| {
                     let card = ui
@@ -153,7 +158,7 @@ pub fn render_sidebar(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                 ui.text(branch_label).text_sm().mono().muted().truncate();
                                 ui.row().gap(4).items_center().children(|ui| {
                                     if let Some(dep) = &task.depends_on {
-                                        ui.badge(format!("after {dep}"));
+                                        ui.badge(t!("after-task", id = dep));
                                     }
                                     if task.attempt > 0 {
                                         ui.badge(format!(
@@ -199,30 +204,43 @@ fn matches_filter(task: &TaskRecord, filter: SessionFilter, search_lower: &str) 
 }
 
 pub fn render_status_badge(ui: &mut Ui<'_>, status: &TaskStatus) {
+    let label = match status {
+        TaskStatus::Queued => t!("status-queued"),
+        TaskStatus::WaitingForDependency { .. } => t!("status-waiting"),
+        TaskStatus::CreatingWorktree => t!("status-creating"),
+        TaskStatus::WorkerRunning { .. } => t!("status-worker"),
+        TaskStatus::ChecksRunning { .. } => t!("status-checks"),
+        TaskStatus::ReviewerRunning { .. } => t!("status-reviewer"),
+        TaskStatus::Paused { .. } => t!("status-paused"),
+        TaskStatus::AwaitingApproval => t!("status-awaiting"),
+        TaskStatus::Merging => t!("status-merging"),
+        TaskStatus::Merged { .. } => t!("status-merged"),
+        TaskStatus::Rejected => t!("status-rejected"),
+        TaskStatus::Cancelled => t!("status-cancelled"),
+        TaskStatus::Failed { .. } => t!("status-failed"),
+        TaskStatus::Interrupted { .. } => t!("status-interrupted"),
+    };
+    let badge = ui.badge(label);
     match status {
-        TaskStatus::Queued | TaskStatus::CreatingWorktree => {
-            ui.badge(status.label()).primary();
-        }
-        TaskStatus::WaitingForDependency { .. } => {
-            ui.badge(status.label());
-        }
-        TaskStatus::WorkerRunning { .. }
+        TaskStatus::Queued
+        | TaskStatus::CreatingWorktree
+        | TaskStatus::WorkerRunning { .. }
         | TaskStatus::ChecksRunning { .. }
         | TaskStatus::ReviewerRunning { .. }
         | TaskStatus::Merging => {
-            ui.badge(status.label()).primary();
+            badge.primary();
         }
-        TaskStatus::Paused { .. } | TaskStatus::Interrupted { .. } => {
-            ui.badge(status.label()).warning();
-        }
-        TaskStatus::AwaitingApproval => {
-            ui.badge(status.label()).warning();
+        TaskStatus::WaitingForDependency { .. } => {}
+        TaskStatus::Paused { .. }
+        | TaskStatus::Interrupted { .. }
+        | TaskStatus::AwaitingApproval => {
+            badge.warning();
         }
         TaskStatus::Merged { .. } => {
-            ui.badge(status.label()).success();
+            badge.success();
         }
         TaskStatus::Rejected | TaskStatus::Cancelled | TaskStatus::Failed { .. } => {
-            ui.badge(status.label()).danger();
+            badge.danger();
         }
     }
 }

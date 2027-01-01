@@ -1,7 +1,9 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Ui, t};
+use cpui_agent_persistence::UiLanguage;
 use cpui_agent_tools::ShellBlockStatus;
 
 use crate::app::{CpuiAgentApp, SHELL_POLICY_OPTIONS, SHELL_SCOPE_OPTIONS, tinted};
+use crate::i18n::choices;
 
 pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
     let t = ui.theme();
@@ -27,23 +29,23 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 .rounded_lg()
                 .children(|ui| {
                     ui.icon(IconName::Terminal).size(18).text_color(t.accent);
-                    ui.heading("AI Shell");
+                    ui.heading(t!("nav-shell"));
                     ui.badge(scope_label).icon(IconName::GitBranch);
 
                     ui.spacer();
 
-                    ui.text("Scope").text_sm().muted();
-                    ui.select(&mut app.shell_scope, &SHELL_SCOPE_OPTIONS)
+                    ui.text(t!("scope")).text_sm().muted();
+                    ui.select(&mut app.shell_scope, &choices(SHELL_SCOPE_OPTIONS))
                         .w(150)
                         .small();
 
-                    ui.text("Policy").text_sm().muted();
-                    ui.select(&mut app.shell_policy, &SHELL_POLICY_OPTIONS)
+                    ui.text(t!("shell-policy")).text_sm().muted();
+                    ui.select(&mut app.shell_policy, &choices(SHELL_POLICY_OPTIONS))
                         .w(150)
                         .small();
 
                     if ui
-                        .button("Clear Blocks")
+                        .button(t!("clear-blocks"))
                         .icon(IconName::Trash)
                         .outline()
                         .small()
@@ -54,7 +56,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     }
                 });
 
-            ui.text(format!("Working directory: {}", cwd.display()))
+            ui.text(t!("cwd", path = cwd.display().to_string()))
                 .text_sm()
                 .mono()
                 .muted();
@@ -72,7 +74,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         let resp = ui
                             .text_input(&mut app.shell_command_input)
-                            .placeholder("Enter command for AI Shell (structured output + secret redaction)...")
+                            .placeholder(t!("command-hint"))
                             .mono()
                             .w_fill()
                             .small();
@@ -83,7 +85,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         if is_running {
                             ui.spinner().size(14);
                             if ui
-                                .button("Stop Command")
+                                .button(t!("stop-command"))
                                 .icon(IconName::Stop)
                                 .danger()
                                 .small()
@@ -92,7 +94,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                 app.cancel_shell_command();
                             }
                         } else if ui
-                            .button("Run Command")
+                            .button(t!("run-command"))
                             .icon(IconName::Play)
                             .primary()
                             .small()
@@ -112,7 +114,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                         .items_center()
                         .flex_wrap()
                         .children(|ui| {
-                            ui.text("Quick:").text_sm().muted();
+                            ui.text(t!("quick")).text_sm().muted();
                             if ui
                                 .button("git status")
                                 .outline()
@@ -133,7 +135,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             }
                             let check_cmd = app.check_command_input.clone();
                             if ui
-                                .button("Run Check Command")
+                                .button(t!("run-check"))
                                 .outline()
                                 .small()
                                 .disabled(is_running || check_cmd.trim().is_empty())
@@ -154,13 +156,16 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                     .border(1, t.warning)
                     .rounded_lg()
                     .children(|ui| {
-                        ui.alert(format!(
-                            "Policy guard ({risk} risk): {reason} — `{blocked_cmd}`"
+                        ui.alert(t!(
+                            "policy-warning",
+                            risk = guard_text(&risk),
+                            reason = guard_text(&reason),
+                            command = &blocked_cmd
                         ))
                         .warning();
                         ui.row().gap(8).items_center().children(|ui| {
                             if ui
-                                .button("Approve & Run")
+                                .button(t!("approve-run"))
                                 .icon(IconName::Shield)
                                 .danger()
                                 .small()
@@ -168,7 +173,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                             {
                                 app.approve_pending_shell_command();
                             }
-                            if ui.button("Dismiss").outline().small().clicked() {
+                            if ui.button(t!("dismiss")).outline().small().clicked() {
                                 app.shell_pending_approval = None;
                             }
                         });
@@ -203,11 +208,9 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 }
 
                 if app.shell_blocks.is_empty() && app.shell_running_id.is_none() {
-                    ui.empty("AI-native structured shell")
+                    ui.empty(t!("terminal-empty"))
                         .icon(IconName::Terminal)
-                        .description(
-                            "Run commands scoped to your isolated worktree or project root. Output is structured into blocks, secrets are redacted automatically, destructive commands pause for approval, and every block can be attached straight to an AI task prompt or repair instruction.",
-                        );
+                        .description(t!("terminal-help"));
                     return;
                 }
 
@@ -240,8 +243,10 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                             ui.text(block.command.clone()).mono().font_semibold();
                                             let exit_label = block
                                                 .exit_code
-                                                .map(|c| format!("exit {c}"))
-                                                .unwrap_or_else(|| block.status.label().to_string());
+                                                .map(|c| t!("exit-code", code = c).to_string())
+                                                .unwrap_or_else(|| {
+                                                    block_status(block.status).to_string()
+                                                });
                                             match block.status {
                                                 ShellBlockStatus::Succeeded => {
                                                     ui.badge(exit_label).success();
@@ -254,43 +259,47 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                                     ui.badge(exit_label).warning();
                                                 }
                                             }
-                                            ui.badge(format!("{} ms", block.duration_ms));
+                                            ui.badge(t!("elapsed", ms = block.duration_ms));
                                             if block.redacted_secrets > 0 {
-                                                ui.badge(format!(
-                                                    "{} redacted",
-                                                    block.redacted_secrets
+                                                ui.badge(t!(
+                                                    "redacted",
+                                                    count = block.redacted_secrets
                                                 ))
                                                 .icon(IconName::ShieldCheck)
                                                 .warning();
                                             }
                                             if block.truncated {
-                                                ui.badge("truncated");
+                                                ui.badge(t!("truncated"));
                                             }
                                         });
 
                                         ui.row().gap(6).items_center().children(|ui| {
                                             if ui
-                                                .button(format!("Prompt {bid}"))
+                                                .button(t!("block-prompt", id = &bid))
                                                 .icon(IconName::Send)
                                                 .outline()
                                                 .small()
                                                 .clicked()
                                             {
-                                                inject_prompt =
-                                                    Some((md.clone(), format!("shell {bid}")));
+                                                inject_prompt = Some((
+                                                    md.clone(),
+                                                    t!("block-label", id = &bid).to_string(),
+                                                ));
                                             }
                                             if ui
-                                                .button(format!("Repair {bid}"))
+                                                .button(t!("block-repair", id = &bid))
                                                 .icon(IconName::Wrench)
                                                 .outline()
                                                 .small()
                                                 .clicked()
                                             {
-                                                inject_repair =
-                                                    Some((md.clone(), format!("shell {bid}")));
+                                                inject_repair = Some((
+                                                    md.clone(),
+                                                    t!("block-label", id = &bid).to_string(),
+                                                ));
                                             }
                                             if ui
-                                                .button(format!("Copy {bid}"))
+                                                .button(t!("block-copy", id = &bid))
                                                 .icon(IconName::Copy)
                                                 .outline()
                                                 .small()
@@ -301,7 +310,17 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                         });
                                     });
 
-                                ui.text(block.ai_summary.clone()).text_sm().muted();
+                                if app.language == UiLanguage::English {
+                                    ui.text(&block.ai_summary).text_sm().muted();
+                                } else {
+                                    ui.text(t!(
+                                        "block-summary",
+                                        status = block_status(block.status).to_string(),
+                                        lines = block.stdout.lines().count()
+                                    ))
+                                    .text_sm()
+                                    .muted();
+                                }
 
                                 if !block.stdout.trim().is_empty() {
                                     ui.column()
@@ -322,7 +341,7 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                                         .border(1, t.danger)
                                         .rounded_md()
                                         .children(|ui| {
-                                            ui.text("STDERR").text_sm().font_semibold();
+                                            ui.text(t!("block-stderr")).text_sm().font_semibold();
                                             ui.text(block.stderr.clone()).text_sm().mono();
                                         });
                                 }
@@ -338,4 +357,41 @@ pub fn render_shell(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
                 app.inject_context_to_repair(&text, &label);
             }
         });
+}
+
+fn block_status(status: ShellBlockStatus) -> cpui::i18n::Message<'static> {
+    match status {
+        ShellBlockStatus::Running => t!("block-running"),
+        ShellBlockStatus::Succeeded => t!("block-ok"),
+        ShellBlockStatus::Failed => t!("block-failed"),
+        ShellBlockStatus::Cancelled => t!("block-cancelled"),
+        ShellBlockStatus::TimedOut => t!("block-timeout"),
+    }
+}
+
+// The policy engine owns the decision. Keep any new or unrecognized warning visible verbatim.
+fn guard_text(text: &str) -> String {
+    match text {
+        "critical" => t!("risk-critical"),
+        "high" => t!("risk-high"),
+        "medium" => t!("risk-medium"),
+        "Recursive deletion targeting root path" => t!("guard-delete-root"),
+        "Recursive deletion targeting home directory" => t!("guard-delete-home"),
+        "Wildcard recursive deletion" => t!("guard-delete-all"),
+        "Force-push can overwrite remote history" => t!("guard-force-push"),
+        "Hard reset discards uncommitted work" => t!("guard-hard-reset"),
+        "Clean deletes untracked files and folders" => t!("guard-clean"),
+        "Raw block write command" => t!("guard-raw-write"),
+        "Filesystem formatting command" => t!("guard-filesystem"),
+        "System shutdown command" => t!("guard-shutdown"),
+        "System reboot command" => t!("guard-reboot"),
+        "Disk format command" => t!("guard-format"),
+        "Recursive Windows file deletion" => t!("guard-delete-files"),
+        "Recursive Windows directory deletion" => t!("guard-delete-dir"),
+        "Piping remote/generated content directly into a shell" => t!("guard-pipe"),
+        "Output redirection writes files under Safe Read-Only mode" => t!("guard-redirect"),
+        "Command is outside the Safe Read-Only allowlist" => t!("guard-read-only"),
+        _ => return text.to_string(),
+    }
+    .to_string()
 }

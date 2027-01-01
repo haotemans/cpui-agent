@@ -1,8 +1,9 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineKind};
 use cpui_agent_workspace::FileChangeKind;
 
 use crate::app::{CpuiAgentApp, DETAIL_TABS, DetailTab, PendingToast, TimelineFilter, tinted};
+use crate::i18n::choices;
 use crate::views::sidebar::render_status_badge;
 
 pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
@@ -13,12 +14,12 @@ pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             .justify_center()
             .p(32)
             .children(|ui| {
-                ui.empty("No task session selected")
+                ui.empty(t!("no-session-selected"))
                     .icon(IconName::GitBranch)
-                    .description("Select a session from the sidebar, open the Fleet Board to launch parallel agents, or run the scripted Worker/Reviewer MVP.")
+                    .description(t!("select-session-help"))
                     .children(|ui| {
                         if ui
-                            .button("Run Demo MVP")
+                            .button(t!("run-demo"))
                             .icon(IconName::Play)
                             .primary()
                             .clicked()
@@ -52,7 +53,7 @@ pub fn render_workspace(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             }
 
             let mut tab = app.active_tab;
-            ui.tabs(&mut tab, &DETAIL_TABS).line();
+            ui.tabs(&mut tab, &choices(DETAIL_TABS)).line();
             app.active_tab = tab;
 
             match app.active_tab {
@@ -82,20 +83,21 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                 let branch = task
                     .worktree
                     .as_ref()
-                    .map(|w| w.branch_name.as_str())
-                    .unwrap_or("initializing");
-                let dep_suffix = task
-                    .depends_on
-                    .as_deref()
-                    .map(|d| format!("  •  after: {d}"))
-                    .unwrap_or_default();
-                ui.text(format!(
-                    "{}  •  branch: {}  •  attempt {}/{}{}",
-                    task.id, branch, task.attempt, task.max_attempts, dep_suffix
-                ))
-                .text_sm()
-                .mono()
-                .muted();
+                    .map(|w| w.branch_name.clone())
+                    .unwrap_or_else(|| t!("initializing").to_string());
+                let mut heading = t!(
+                    "session-heading",
+                    id = &task.id,
+                    branch = branch,
+                    attempt = task.attempt,
+                    max = task.max_attempts
+                )
+                .to_string();
+                if let Some(id) = &task.depends_on {
+                    heading.push_str("  •  ");
+                    heading.push_str(&t!("session-dependency", id = id).to_string());
+                }
+                ui.text(heading).text_sm().mono().muted();
             });
 
             ui.row().gap(8).items_center().children(|ui| {
@@ -105,7 +107,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                 {
                     if task.status.is_running()
                         && ui
-                            .button("Pause")
+                            .button(t!("pause"))
                             .icon(IconName::Pause)
                             .outline()
                             .small()
@@ -114,7 +116,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                         let _ = app.orchestrator.pause_task(&task.id);
                     }
                     if ui
-                        .button("Cancel Task")
+                        .button(t!("cancel-task"))
                         .icon(IconName::Stop)
                         .danger()
                         .small()
@@ -124,7 +126,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                     }
                 } else if matches!(task.status, TaskStatus::Paused { .. }) {
                     if ui
-                        .button("Resume")
+                        .button(t!("resume"))
                         .icon(IconName::Play)
                         .primary()
                         .small()
@@ -133,7 +135,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                         let _ = app.orchestrator.resume_task(&task.id);
                     }
                     if ui
-                        .button("Cancel Task")
+                        .button(t!("cancel-task"))
                         .icon(IconName::Stop)
                         .danger()
                         .small()
@@ -143,7 +145,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                     }
                 } else if matches!(task.status, TaskStatus::Interrupted { .. }) {
                     if ui
-                        .button("Resume Recovered")
+                        .button(t!("resume-recovered"))
                         .icon(IconName::Play)
                         .primary()
                         .small()
@@ -151,12 +153,12 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                         && let Err(err) = app.orchestrator.resume_interrupted_task(&task.id)
                     {
                         app.pending_toasts.push(PendingToast {
-                            message: err.to_string(),
+                            message: crate::i18n::task_error(err),
                             is_error: true,
                         });
                     }
                     if ui
-                        .button("Reject & Discard")
+                        .button(t!("reject-discard"))
                         .icon(IconName::Trash)
                         .danger()
                         .small()
@@ -166,7 +168,7 @@ fn render_session_header(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRec
                     }
                 } else if matches!(task.status, TaskStatus::Failed { .. })
                     && ui
-                        .button("Reject & Discard")
+                        .button(t!("reject-discard"))
                         .icon(IconName::Trash)
                         .danger()
                         .small()
@@ -204,14 +206,14 @@ fn render_stepper(ui: &mut Ui<'_>, task: &TaskRecord) {
     let latest_check_failed = task.check_runs.last().is_some_and(|c| !c.passed);
 
     ui.steps(current).children(|s| {
-        s.item("Worktree").icon(IconName::GitBranch);
-        s.item("Worker").icon(IconName::Cpu);
-        s.item("Checks")
+        s.item(t!("worktree")).icon(IconName::GitBranch);
+        s.item(t!("worker")).icon(IconName::Cpu);
+        s.item(t!("checks"))
             .icon(IconName::Terminal)
             .failed(latest_check_failed);
-        s.item("Reviewer").icon(IconName::Eye);
-        s.item("Approval").icon(IconName::Shield);
-        s.item("Merged").icon(IconName::GitMerge);
+        s.item(t!("reviewer")).icon(IconName::Eye);
+        s.item(t!("approval")).icon(IconName::Shield);
+        s.item(t!("status-merged")).icon(IconName::GitMerge);
     });
 }
 
@@ -228,23 +230,15 @@ fn render_roster_strip(ui: &mut Ui<'_>, task: &TaskRecord) {
         .border(1, t.border)
         .rounded_md()
         .children(|ui| {
-            ui.badge(format!("Worker: {}", task.worker_adapter_id))
+            ui.badge(t!("roster-worker", adapter = &task.worker_adapter_id))
                 .icon(IconName::Cpu)
                 .primary();
-            ui.badge(format!("Reviewer: {}", task.reviewer_adapter_id))
+            ui.badge(t!("roster-reviewer", adapter = &task.reviewer_adapter_id))
                 .icon(IconName::Eye);
-            ui.badge(format!(
-                "Depends on: {}",
-                task.depends_on.as_deref().unwrap_or("None")
-            ))
+            ui.badge(t!("roster-depends", id = task.depends_on.clone().unwrap_or_else(, ,  t!("none").to_string())))
             .icon(IconName::GitBranch);
             ui.spacer();
-            ui.badge(format!(
-                "Diff: {} file(s)  +{} / -{}",
-                task.diff.files.len(),
-                task.diff.total_additions,
-                task.diff.total_deletions
-            ));
+            ui.badge(t!("roster-diff", files = task.diff.files.len(), added = task.diff.total_additions, removed = task.diff.total_deletions));
         });
 }
 
@@ -253,31 +247,29 @@ fn render_approval_and_steering_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, ta
     let is_awaiting = task.status == TaskStatus::AwaitingApproval;
     let accent = if is_awaiting { t.warning } else { t.danger };
     let heading = if is_awaiting {
-        "Human Approval & Steering"
+        t!("human-approval")
     } else {
-        "Task Failed — Repair or Discard"
+        t!("repair-or-discard")
     };
     let summary_text = match &task.status {
-        TaskStatus::Failed { reason } => reason.as_str(),
+        TaskStatus::Failed { reason } => reason.clone(),
         _ => task
             .review_summary
             .as_deref()
-            .unwrap_or("Reviewer approved changes with passing verification checks."),
+            .map(|summary| crate::i18n::review_summary(task, summary))
+            .unwrap_or_else(|| t!("reviewer-approved").to_string()),
     };
     let check_badge = task
         .check_runs
         .last()
         .map(|c| {
             if c.passed {
-                format!(
-                    "Checks PASSED (attempt {}, {} ms)",
-                    c.attempt, c.duration_ms
-                )
+                t!("passed-badge", attempt = c.attempt, ms = c.duration_ms).to_string()
             } else {
-                format!("Checks FAILED (attempt {})", c.attempt)
+                t!("failed-badge", attempt = c.attempt).to_string()
             }
         })
-        .unwrap_or_else(|| "No check evidence".to_string());
+        .unwrap_or_else(|| t!("no-checks").to_string());
     let last_passed = task.check_runs.last().is_some_and(|c| c.passed);
 
     ui.column()
@@ -311,13 +303,13 @@ fn render_approval_and_steering_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, ta
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 let submitted = ui
                     .text_input(&mut app.repair_instruction_input)
-                    .placeholder("Targeted repair instructions for worker...")
+                    .placeholder(t!("repair-hint"))
                     .w_fill()
                     .small()
                     .submitted();
                 let empty_input = app.repair_instruction_input.trim().is_empty();
                 if (ui
-                    .button("Request Repair")
+                    .button(t!("request-repair"))
                     .icon(IconName::RotateCcw)
                     .outline()
                     .small()
@@ -333,26 +325,26 @@ fn render_approval_and_steering_card(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, ta
             if is_awaiting {
                 ui.row().gap(8).items_center().children(|ui| {
                     if ui
-                        .button("Approve & Merge")
+                        .button(t!("approve-merge"))
                         .icon(IconName::GitMerge)
                         .primary()
                         .clicked()
                         && let Err(err) = app.orchestrator.approve_and_merge(&task.id)
                     {
                         app.pending_toasts.push(PendingToast {
-                            message: err.to_string(),
+                            message: crate::i18n::task_error(err),
                             is_error: true,
                         });
                     }
                     if ui
-                        .button("Reject & Discard")
+                        .button(t!("reject-discard"))
                         .icon(IconName::Trash)
                         .danger()
                         .clicked()
                         && let Err(err) = app.orchestrator.reject_task(&task.id)
                     {
                         app.pending_toasts.push(PendingToast {
-                            message: err.to_string(),
+                            message: crate::i18n::task_error(err),
                             is_error: true,
                         });
                     }
@@ -365,12 +357,12 @@ fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
     let t = ui.theme();
     let mut filter = app.timeline_filter;
     ui.segmented(&mut filter).small().children(|s| {
-        s.item(TimelineFilter::All, "All");
-        s.item(TimelineFilter::Worker, "Worker");
-        s.item(TimelineFilter::Tools, "Tools");
-        s.item(TimelineFilter::Checks, "Checks");
-        s.item(TimelineFilter::Reviewer, "Reviewer");
-        s.item(TimelineFilter::Approval, "Approval");
+        s.item(TimelineFilter::All, t!("all"));
+        s.item(TimelineFilter::Worker, t!("worker"));
+        s.item(TimelineFilter::Tools, t!("tools"));
+        s.item(TimelineFilter::Checks, t!("checks"));
+        s.item(TimelineFilter::Reviewer, t!("reviewer"));
+        s.item(TimelineFilter::Approval, t!("approval"));
     });
     app.timeline_filter = filter;
 
@@ -392,7 +384,7 @@ fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
             .collect();
 
         if filtered.is_empty() {
-            ui.empty("No matching timeline events");
+            ui.empty(t!("timeline-empty"));
             return;
         }
 
@@ -406,52 +398,68 @@ fn render_timeline(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord) {
                     .border(1, t.border)
                     .rounded_md()
                     .children(|ui| {
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            let badge = ui.badge(entry.kind.label());
-                            match entry.kind {
-                                TimelineKind::WorkerMessage => badge.primary(),
-                                TimelineKind::ReviewerMessage => badge.warning(),
-                                TimelineKind::ReviewVerdict => {
-                                    if entry.passed == Some(true) {
-                                        badge.success()
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(8)
+                            .children(|ui| {
+                                let badge = ui.badge(match entry.kind {
+                                    TimelineKind::System => t!("event-system"),
+                                    TimelineKind::WorkerMessage => t!("worker"),
+                                    TimelineKind::ReviewerMessage => t!("reviewer"),
+                                    TimelineKind::ToolCall => t!("event-tool"),
+                                    TimelineKind::CheckRun => t!("checks"),
+                                    TimelineKind::ReviewVerdict => t!("event-verdict"),
+                                    TimelineKind::Approval => t!("approval"),
+                                    TimelineKind::Error => t!("event-error"),
+                                });
+                                match entry.kind {
+                                    TimelineKind::WorkerMessage => badge.primary(),
+                                    TimelineKind::ReviewerMessage => badge.warning(),
+                                    TimelineKind::ReviewVerdict => {
+                                        if entry.passed == Some(true) {
+                                            badge.success()
+                                        } else {
+                                            badge.danger()
+                                        }
+                                    }
+                                    TimelineKind::Approval => {
+                                        if entry.passed == Some(false) {
+                                            badge.danger()
+                                        } else {
+                                            badge.success()
+                                        }
+                                    }
+                                    TimelineKind::CheckRun => match entry.passed {
+                                        Some(true) => badge.success(),
+                                        Some(false) => badge.danger(),
+                                        None => badge.primary(),
+                                    },
+                                    TimelineKind::Error => badge.danger(),
+                                    _ => badge,
+                                };
+
+                                if entry.attempt > 0 {
+                                    ui.badge(t!("timeline-attempt", attempt = entry.attempt));
+                                }
+
+                                ui.text(crate::i18n::timeline_title(task, entry))
+                                    .font_semibold()
+                                    .text_sm();
+
+                                if let Some(passed) = entry.passed {
+                                    ui.spacer();
+                                    if passed {
+                                        ui.badge(t!("pass")).success();
                                     } else {
-                                        badge.danger()
+                                        ui.badge(t!("fail")).danger();
                                     }
                                 }
-                                TimelineKind::Approval => {
-                                    if entry.passed == Some(false) {
-                                        badge.danger()
-                                    } else {
-                                        badge.success()
-                                    }
-                                }
-                                TimelineKind::CheckRun => match entry.passed {
-                                    Some(true) => badge.success(),
-                                    Some(false) => badge.danger(),
-                                    None => badge.primary(),
-                                },
-                                TimelineKind::Error => badge.danger(),
-                                _ => badge,
-                            };
-
-                            if entry.attempt > 0 {
-                                ui.badge(format!("Attempt {}", entry.attempt));
-                            }
-
-                            ui.text(entry.title.as_str()).font_semibold().text_sm();
-
-                            if let Some(passed) = entry.passed {
-                                ui.spacer();
-                                if passed {
-                                    ui.badge("PASS").success();
-                                } else {
-                                    ui.badge("FAIL").danger();
-                                }
-                            }
-                        });
+                            });
 
                         if !entry.detail.trim().is_empty() {
-                            ui.text(entry.detail.as_str())
+                            ui.text(crate::i18n::timeline_detail(task, entry))
                                 .text_sm()
                                 .mono()
                                 .muted()
@@ -467,16 +475,16 @@ fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord
     let t = ui.theme();
     ui.column().fill().gap(10).children(|ui| {
         if task.diff.files.is_empty() {
-            ui.empty("No diff recorded yet")
+            ui.empty(t!("diff-empty"))
                 .icon(IconName::FileDiff)
-                .description("Once the worker edits files inside the isolated worktree, the unified diff appears here.");
+                .description(t!("diff-help"));
             return;
         }
 
         let mut next_selection = app.selected_diff_file.clone();
         ui.row().w_fill().flex_wrap().gap(6).children(|ui| {
             let all_selected = next_selection.is_none();
-            let all_btn = ui.button("All Files").small();
+            let all_btn = ui.button(t!("all-files")).small();
             let all_btn = if all_selected {
                 all_btn.primary()
             } else {
@@ -510,9 +518,10 @@ fn render_diff_review(app: &mut CpuiAgentApp, ui: &mut Ui<'_>, task: &TaskRecord
                 }
             }
 
-            ui.badge(format!(
-                "Total +{} / -{}",
-                task.diff.total_additions, task.diff.total_deletions
+            ui.badge(t!(
+                "diff-totals",
+                added = task.diff.total_additions,
+                removed = task.diff.total_deletions
             ));
         });
         app.selected_diff_file = next_selection.clone();
@@ -584,11 +593,9 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
     let t = ui.theme();
     ui.scroll().fill().gap(10).children(|ui| {
         if task.check_runs.is_empty() {
-            ui.empty("No check runs recorded yet")
+            ui.empty(t!("checks-empty"))
                 .icon(IconName::Terminal)
-                .description(
-                    "Verification commands run inside the task worktree after each worker attempt.",
-                );
+                .description(t!("checks-help"));
             return;
         }
 
@@ -604,14 +611,15 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
                     .rounded_md()
                     .children(|ui| {
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            ui.text(format!("Attempt #{}", run.attempt)).font_bold();
+                            ui.text(t!("check-attempt", attempt = run.attempt))
+                                .font_bold();
                             if run.passed {
-                                ui.badge("PASS").success();
+                                ui.badge(t!("pass")).success();
                             } else {
-                                ui.badge("FAIL").danger();
+                                ui.badge(t!("fail")).danger();
                             }
-                            ui.badge(format!("exit {}", run.exit_code));
-                            ui.badge(format!("{} ms", run.duration_ms));
+                            ui.badge(t!("exit-code", code = run.exit_code));
+                            ui.badge(t!("elapsed", ms = run.duration_ms));
                         });
                         ui.text(format!("$ {}", run.command))
                             .text_sm()
@@ -619,7 +627,7 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
                             .muted()
                             .selectable();
                         if !run.stdout.trim().is_empty() {
-                            ui.text("stdout").text_sm().font_semibold().muted();
+                            ui.text(t!("stdout")).text_sm().font_semibold().muted();
                             ui.column()
                                 .w_fill()
                                 .p(8)
@@ -630,7 +638,7 @@ fn render_checks(ui: &mut Ui<'_>, task: &TaskRecord) {
                                 });
                         }
                         if !run.stderr.trim().is_empty() {
-                            ui.text("stderr").text_sm().font_semibold().muted();
+                            ui.text(t!("stderr")).text_sm().font_semibold().muted();
                             ui.column()
                                 .w_fill()
                                 .p(8)
@@ -676,18 +684,19 @@ fn render_workspace_info(ui: &mut Ui<'_>, task: &TaskRecord) {
                 let depends_on = task.depends_on.as_deref().unwrap_or("—");
 
                 ui.description_list().children(|d| {
-                    d.item("Task ID").text(&task.id);
-                    d.item("Repository Path").text(task.repo_path.display());
-                    d.item("Base Branch").text(&task.base_branch);
-                    d.item("Isolated Branch").text(branch);
-                    d.item("Worktree Path").text(&wt_path);
-                    d.item("Base Commit").text(base_commit);
-                    d.item("Merge Commit").text(merge_commit);
-                    d.item("Worker Adapter").text(&task.worker_adapter_id);
-                    d.item("Reviewer Adapter").text(&task.reviewer_adapter_id);
-                    d.item("Depends On").text(depends_on);
-                    d.item("Check Command").text(&task.check_command);
-                    d.item("Prompt").text(&task.prompt);
+                    d.item(t!("task-id")).text(&task.id);
+                    d.item(t!("repo-location")).text(task.repo_path.display());
+                    d.item(t!("base-branch")).text(&task.base_branch);
+                    d.item(t!("isolated-branch")).text(branch);
+                    d.item(t!("worktree-path")).text(&wt_path);
+                    d.item(t!("base-commit")).text(base_commit);
+                    d.item(t!("merge-commit")).text(merge_commit);
+                    d.item(t!("worker-adapter")).text(&task.worker_adapter_id);
+                    d.item(t!("reviewer-adapter"))
+                        .text(&task.reviewer_adapter_id);
+                    d.item(t!("depends-on")).text(depends_on);
+                    d.item(t!("workspace-check")).text(&task.check_command);
+                    d.item(t!("prompt")).text(&task.prompt);
                 });
             });
     });

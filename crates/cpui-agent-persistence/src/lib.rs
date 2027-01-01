@@ -156,8 +156,28 @@ pub struct PersistedAgentProfile {
     pub builtin_catalog: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[serde(rename = "en-US", alias = "en")]
+    English,
+    #[default]
+    #[serde(rename = "zh-CN", other)]
+    SimplifiedChinese,
+}
+
+impl UiLanguage {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::SimplifiedChinese => "zh-CN",
+            Self::English => "en-US",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
+    #[serde(default)]
+    pub language: UiLanguage,
     pub appearance: String,
     pub sidebar_width: f32,
     pub step_delay_ms: u64,
@@ -168,6 +188,7 @@ pub struct WorkspaceSettings {
 impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
+            language: UiLanguage::default(),
             appearance: "system".to_string(),
             sidebar_width: 300.0,
             step_delay_ms: 200,
@@ -381,6 +402,7 @@ mod tests {
             selected_project_id: Some("proj-1".to_string()),
             tasks: vec![sample_task("task-001", "awaiting_approval")],
             settings: WorkspaceSettings {
+                language: UiLanguage::English,
                 appearance: "dark".to_string(),
                 sidebar_width: 320.0,
                 step_delay_ms: 150,
@@ -448,6 +470,21 @@ mod tests {
     }
 
     #[test]
+    fn language_tags_are_stable_and_unknown_languages_fall_back_to_chinese() {
+        for language in [UiLanguage::SimplifiedChinese, UiLanguage::English] {
+            assert_eq!(serde_json::to_value(language).unwrap(), language.tag());
+        }
+        assert_eq!(
+            serde_json::from_str::<UiLanguage>(r#""en""#).unwrap(),
+            UiLanguage::English
+        );
+        assert_eq!(
+            serde_json::from_str::<UiLanguage>(r#""unknown""#).unwrap(),
+            UiLanguage::SimplifiedChinese
+        );
+    }
+
+    #[test]
     fn loads_legacy_v1_json_without_new_optional_fields() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("workspace.json");
@@ -492,6 +529,7 @@ mod tests {
 }"#;
         fs::write(&path, legacy_json).unwrap();
         let loaded = JsonFileStore::new(path).load().unwrap();
+        assert_eq!(loaded.settings.language, UiLanguage::SimplifiedChinese);
         assert_eq!(loaded.settings.max_concurrency, 2);
         assert_eq!(loaded.tasks.len(), 1);
         assert_eq!(loaded.tasks[0].depends_on, None);
