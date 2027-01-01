@@ -290,7 +290,6 @@ pub struct CpuiAgentApp {
     pub show_project_form: bool,
     pub opening_project: bool,
     pub raw_diff: bool,
-    pub show_session_filter: bool,
     pub show_task_options: bool,
     pub show_timeline: bool,
     pub(crate) jump_to_latest: bool,
@@ -462,7 +461,6 @@ impl CpuiAgentApp {
             show_project_form: false,
             opening_project: false,
             raw_diff: false,
-            show_session_filter: false,
             show_task_options: false,
             show_timeline: false,
             jump_to_latest: true,
@@ -542,9 +540,13 @@ impl CpuiAgentApp {
         self.task_prompt_input = draft.prompt;
         self.check_command_input = draft.check_command;
         self.selected_dependency_task = draft.dependency;
-        if self.adapter_infos.iter().any(|a| a.id == draft.reviewer) {
-            self.selected_reviewer_adapter = draft.reviewer;
-        }
+        // A reviewer chosen for a different worker or project must not receive this draft.
+        self.selected_reviewer_adapter =
+            if self.adapter_infos.iter().any(|a| a.id == draft.reviewer) {
+                draft.reviewer
+            } else {
+                "scripted-mvp".to_owned()
+            };
         (self.selected_project_id, self.selected_worker_adapter) = next;
         self.shell_pending_approval = None;
     }
@@ -612,7 +614,6 @@ impl CpuiAgentApp {
         self.session_search.clear();
         self.show_session_search = false;
         self.session_filter = SessionFilter::All;
-        self.show_session_filter = false;
         self.collapsed_agents.remove(&self.selected_worker_adapter);
         self.show_task_options = false;
         self.inline_error = None;

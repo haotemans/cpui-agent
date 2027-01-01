@@ -72,6 +72,7 @@ fn agent_compose_keeps_separate_drafts_and_restores_selection() {
     ui.frame();
     ui.click(Role::Button, "与快速演示新建会话");
     assert_eq!(ui.app.selected_worker_adapter, "scripted-fast");
+    assert_eq!(ui.app.selected_reviewer_adapter, "scripted-mvp");
     assert!(ui.app.task_prompt_input.is_empty());
     assert!(ui.app.task_title_input.is_empty());
     ui.app.task_prompt_input = "另一个草稿".into();
@@ -133,6 +134,34 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
         2
     );
     preview(&mut ui, "yi-demo");
+    let main = format!("打开 {}（{}）", original.title, original.id);
+    let fast = ui.app.tasks.iter().find(|t| t.id == ids[1]).unwrap();
+    let receipt = format!("打开 {}（{}）", fast.title, fast.id);
+    let receipt_prompt = fast.prompt.clone();
+    let summary = ui.app.tasks.iter().find(|t| t.id == ids[2]).unwrap();
+    let split = format!("打开 {}（{}）", summary.title, summary.id);
+    let split_prompt = summary.prompt.clone();
+
+    // The same worker owns both threads. Their messages and drafts stay separate.
+    ui.click(Role::Button, &receipt);
+    ui.app.repair_instruction_input = "补充一组边界条件".into();
+    ui.frame();
+    assert!(ui.find(Role::Label, &receipt_prompt).is_some());
+    ui.click(Role::Button, &split);
+    assert!(ui.app.repair_instruction_input.is_empty());
+    assert!(ui.find(Role::Label, &receipt_prompt).is_none());
+    assert!(ui.find(Role::Label, &split_prompt).is_some());
+    preview(&mut ui, "yi-agent");
+    ui.click(Role::Button, &receipt);
+    assert_eq!(ui.app.repair_instruction_input, "补充一组边界条件");
+    ui.click(Role::Button, "搜索会话");
+    ui.type_text("已修复 split_total");
+    assert!(ui.find(Role::Button, &main).is_some());
+    assert!(ui.find(Role::Button, &receipt).is_none());
+    ui.click(Role::Button, "搜索会话");
+    ui.click(Role::Button, &main);
+    ui.leave();
+    ui.advance(Duration::from_millis(450));
     // Include long and older titles for the ordering and search checks.
     for (id, worker, title, age) in [
         ("older", "scripted-mvp", "修复小数金额的舍入误差", 8),
@@ -180,7 +209,6 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     ui.click(Role::Button, activity);
     ui.advance(Duration::from_millis(350));
     assert!(ui.find(Role::Label, failed).is_none());
-    let main = format!("打开 {}（{}）", original.title, original.id);
     let open_report = "打开 补充汇总报表测试（report）";
     let y = |name: &str| ui.get(Role::Button, name).center().1;
     assert!(y("收起 脚本演示 的会话") < y(&main));
@@ -195,6 +223,13 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     );
     assert!(ui.find(Role::Label, "task-001").is_none());
     assert_eq!(ui.all(Role::Image).len(), 1);
+    ui.click(Role::Button, "按状态筛选");
+    ui.click(Role::MenuItem, "已结束");
+    assert!(ui.find(Role::Button, open_report).is_some());
+    assert!(ui.find(Role::Button, &main).is_none());
+    ui.click(Role::Button, "按状态筛选");
+    ui.click(Role::MenuItem, "全部");
+    assert!(ui.find(Role::Button, &main).is_some());
     ui.click(Role::Button, "收起 快速演示 的会话");
     assert!(ui.find(Role::Button, open_report).is_none());
     ui.click(Role::Button, "搜索会话");
@@ -230,4 +265,12 @@ fn chats_are_nested_under_the_worker_and_ordered_by_activity() {
     assert!(ui.app.selected_task_id.is_none());
     assert_eq!(ui.app.selected_worker_adapter, "native-agent");
     preview(&mut ui, "yi-compose");
+
+    // Disabling a worker keeps its chats readable without rerouting the follow-up.
+    ui.app.adapter_infos.retain(|a| a.id != "scripted-fast");
+    ui.frame();
+    ui.click(Role::Button, &receipt);
+    assert!(ui.find(Role::Label, &receipt_prompt).is_some());
+    assert!(ui.find(Role::Button, "与快速演示新建会话").is_none());
+    assert!(ui.find(Role::Button, "发送追问").is_none());
 }

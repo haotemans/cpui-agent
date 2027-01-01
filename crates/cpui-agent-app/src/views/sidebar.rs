@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use cpui::i18n::Message;
-use cpui::{FileDialog, IconName, Ui, t};
+use cpui::{Align, FileDialog, IconName, Ui, t};
 use cpui_agent_orchestrator::{TaskRecord, TaskStatus, TimelineKind};
 
 use crate::app::{CpuiAgentApp, SessionFilter, tinted};
+use crate::i18n;
 
 enum Selection {
     Compose(String),
@@ -106,13 +107,19 @@ fn matches_filter(task: &TaskRecord, filter: SessionFilter, agent: &str, query: 
             .as_ref()
             .is_some_and(|w| matches(&w.branch_name))
         || task.timeline.iter().any(|event| {
-            matches!(
-                event.kind,
-                TimelineKind::WorkerMessage
-                    | TimelineKind::ReviewerMessage
-                    | TimelineKind::ReviewVerdict
-                    | TimelineKind::Approval
-            ) && matches(&event.detail)
+            // Include the localized text shown in the chat, as well as raw history.
+            match event.kind {
+                TimelineKind::WorkerMessage | TimelineKind::ReviewerMessage => {
+                    matches(&event.detail) || matches(&i18n::chat_detail(task, event))
+                }
+                TimelineKind::ReviewVerdict => {
+                    matches(&event.detail)
+                        || matches(&i18n::timeline_title(task, event))
+                        || matches(&i18n::chat_detail(task, event))
+                }
+                TimelineKind::Approval => matches(&event.detail),
+                _ => false,
+            }
         })
 }
 
@@ -233,9 +240,25 @@ fn actions(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
         } else {
             filter.outline()
         };
-        if filter.clicked() {
-            app.show_session_filter = !app.show_session_filter;
-        }
+        let trigger = filter.response();
+        ui.dropdown_menu(&trigger).align(Align::End).children(|ui| {
+            for (value, label) in [
+                (SessionFilter::All, t!("all")),
+                (SessionFilter::Active, t!("active")),
+                (SessionFilter::Review, t!("review")),
+                (SessionFilter::Done, t!("done")),
+            ] {
+                let option = ui.menu_item(label);
+                let option = if app.session_filter == value {
+                    option.icon(IconName::Check)
+                } else {
+                    option
+                };
+                if option.clicked() {
+                    app.session_filter = value;
+                }
+            }
+        });
     });
     if app.show_session_search {
         let input = ui
@@ -249,25 +272,6 @@ fn actions(app: &mut CpuiAgentApp, ui: &mut Ui<'_>) {
             .response();
         if focus_search {
             ui.focus(&input);
-        }
-    }
-    if app.show_session_filter || app.session_filter != SessionFilter::All {
-        let changed = ui
-            .select(
-                &mut app.session_filter,
-                &[
-                    (SessionFilter::All, t!("all")),
-                    (SessionFilter::Active, t!("active")),
-                    (SessionFilter::Review, t!("review")),
-                    (SessionFilter::Done, t!("done")),
-                ],
-            )
-            .aria_label(t!("filter-chats"))
-            .w_fill()
-            .small()
-            .changed();
-        if changed {
-            app.show_session_filter = false;
         }
     }
 }
