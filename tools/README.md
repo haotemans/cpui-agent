@@ -15,7 +15,7 @@ Run all compilation and build-dependent checks in the cloud. For local debugging
 
 - `download-windows-exe.*` requires the [GitHub CLI (`gh`)](https://cli.github.com/) signed in with access to `haotemans/cpui-agent`.
 - `build-windows-cross.sh` requires `gcc-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`, `zip`, and `rustup target add x86_64-pc-windows-gnu`.
-- `smoke-test-linux.sh` requires `xvfb-run` and a built `./target/debug/cpui-agent` binary.
+- `smoke-test-linux.sh` requires `xvfb`, `libxkbcommon-x11-0` (Ubuntu package names), and a built `./target/debug/cpui-agent` binary on the cloud runner.
 
 ## Usage
 
